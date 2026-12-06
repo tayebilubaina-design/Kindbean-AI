@@ -1,0 +1,6 @@
+{
+  "name": "KindBean 2.0",
+  "description": "Local generative AI chatbot and digital kindness studio powered by WebLLM in the browser, with Transformers.js and Gemini provider support.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

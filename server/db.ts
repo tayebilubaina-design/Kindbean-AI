@@ -1,0 +1,181 @@
+import crypto from "crypto";
+import fs from "fs";
+import path from "path";
+import { DatabaseSync } from "node:sqlite";
+
+const DATA_DIR = path.resolve(process.cwd(), "data");
+if (!fs.existsSync(DATA_DIR)) {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+}
+
+const DB_PATH = path.join(DATA_DIR, "kindbean.sqlite");
+
+export const db = new DatabaseSync(DB_PATH);
+
+db.exec(`
+  PRAGMA journal_mode = WAL;
+  PRAGMA foreign_keys = ON;
+
+  CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    username TEXT NOT NULL UNIQUE,
+    display_name TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'admin')),
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')),
+    password_hash TEXT NOT NULL,
+    theme TEXT NOT NULL DEFAULT 'blue-hero' CHECK (theme IN ('blue-hero', 'pink-hero')),
+    points INTEGER NOT NULL DEFAULT 0,
+    last_read_date TEXT,
+    parent_summary_enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    last_active_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS activity_events (
+    id TEXT PRIMARY KEY,
+    user_id TEXT,
+    event_type TEXT NOT NULL,
+    feature_name TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS reward_ledger (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    action_type TEXT NOT NULL,
+    points_delta INTEGER NOT NULL,
+    submission_hash TEXT,
+    suspicious_flag INTEGER NOT NULL DEFAULT 0,
+    reason TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS safety_metrics (
+    id TEXT PRIMARY KEY,
+    category TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    latency_ms INTEGER NOT NULL DEFAULT 0,
+    success INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS system_logs (
+    id TEXT PRIMARY KEY,
+    level TEXT NOT NULL CHECK (level IN ('info', 'warn', 'error')),
+    source TEXT NOT NULL,
+    message TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS audit_logs (
+    id TEXT PRIMARY KEY,
+    admin_user_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    target_id TEXT,
+    details TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (admin_user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS reward_rules (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+`);
+
+const defaultRules: Array<[string, string]> = [
+  ["verify_points", "10"],
+  ["daily_read_points", "2"],
+  ["challenge_points", "10"],
+  ["retention_days", "90"],
+];
+
+const upsertRuleStmt = db.prepare(`
+  INSERT OR IGNORE INTO reward_rules (key, value, updated_at)
+  VALUES (?, ?, ?)
+`);
+
+const nowIso = new Date().toISOString();
+for (const [key, value] of defaultRules) {
+  upsertRuleStmt.run(key, value, nowIso);
+}
+
+// Upgrade legacy 5-point Verify & Earn default to 10 points
+db.prepare(
+  "UPDATE reward_rules SET value = '10', updated_at = ? WHERE key = 'verify_points' AND value = '5'"
+).run(nowIso);
+
+export function redactSecrets(input: string): string {
+  return input
+    .replace(/AIza[0-9A-Za-z_-]{20,}/g, "[REDACTED_API_KEY]")
+    .replace(/sk-[0-9A-Za-z_-]{16,}/g, "[REDACTED_SECRET]")
+    .replace(/Bearer\s+[0-9A-Za-z._-]+/gi, "Bearer [REDACTED_TOKEN]")
+    .replace(/(password|passcode|token|secret)\s*[:=]\s*[^\s,;]+/gi, "$1=[REDACTED]");
+}
+
+export function writeSystemLog(
+  level: "info" | "warn" | "error",
+  source: string,
+  rawMessage: string
+): void {
+  const stmt = db.prepare(`
+    INSERT INTO system_logs (id, level, source, message, created_at)
+    VALUES (?, ?, ?, ?, ?)
+  `);
+  stmt.run(
+    crypto.randomUUID(),
+    level,
+    source.slice(0, 64),
+    redactSecrets(rawMessage).slice(0, 500),
+    new Date().toISOString()
+  );
+}
+
+export function writeAuditLog(
+  adminUserId: string,
+  action: string,
+  targetId: string | null,
+  details: string
+): void {
+  const stmt = db.prepare(`
+    INSERT INTO audit_logs (id, admin_user_id, action, target_id, details, created_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `);
+  stmt.run(
+    crypto.randomUUID(),
+    adminUserId,
+    action,
+    targetId,
+    redactSecrets(details).slice(0, 500),
+    new Date().toISOString()
+  );
+}
+
+export function getRewardRuleNumber(key: string, fallback: number): number {
+  const row = db
+    .prepare("SELECT value FROM reward_rules WHERE key = ?")
+    .get(key) as { value?: string } | undefined;
+  const parsed = Number(row?.value);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+}
+
+export function isDbHealthy(): boolean {
+  try {
+    const row = db.prepare("SELECT 1 AS ok").get() as { ok?: number } | undefined;
+    return row?.ok === 1;
+  } catch {
+    return false;
+  }
+}

@@ -1,0 +1,434 @@
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
+import { kindAIController, type UnifiedAIStatus } from "../ai/KindAIController";
+import {
+  apiRequest,
+  setSessionBearerToken,
+  trackPrivacySafeActivity,
+} from "../services/apiClient";
+
+export type HeroTheme = "blue-hero" | "pink-hero";
+
+export type UserPageId =
+  | "home"
+  | "verify-earn"
+  | "empathybot"
+  | "truthcheck"
+  | "kindness-lab"
+  | "kind-stories"
+  | "rewards"
+  | "activity"
+  | "profile"
+  | "ai-control-centre";
+
+export interface SessionUser {
+  id: string;
+  username: string;
+  display_name: string;
+  role: "user" | "admin";
+  status: "active" | "disabled";
+  theme: HeroTheme;
+  points: number;
+  last_read_date: string | null;
+  parent_summary_enabled: number;
+  created_at: string;
+  last_active_at: string;
+}
+
+export interface ActivityRecord {
+  id: string;
+  event_type: string;
+  feature_name: string;
+  summary: string;
+  created_at: string;
+}
+
+export interface RewardRecord {
+  id: string;
+  action_type: string;
+  points_delta: number;
+  reason: string;
+  created_at: string;
+}
+
+interface AppSessionContextValue {
+  user: SessionUser | null;
+  isSignedIn: boolean;
+  theme: HeroTheme;
+  points: number;
+  lastReadDate: string | null;
+  recentActivity: ActivityRecord[];
+  rewardHistory: RewardRecord[];
+  aiStatus: UnifiedAIStatus;
+  activePage: UserPageId;
+  setActivePage: (page: UserPageId) => void;
+  setTheme: (theme: HeroTheme) => Promise<void>;
+  refreshUserProfile: () => Promise<void>;
+  loginUser: (username: string, password: string) => Promise<SessionUser>;
+  registerUser: (username: string, displayName: string, password: string) => Promise<SessionUser>;
+  logoutUser: () => Promise<void>;
+  setAuthenticatedSession: (token: string, nextUser: SessionUser) => void;
+  submitVerifyAndEarn: (message: string, constructive: boolean) => Promise<{
+    pointsAwarded: number;
+    totalPoints: number;
+    note: string;
+  }>;
+  claimDailyRead: (elapsedMs: number) => Promise<{
+    pointsAwarded: number;
+    totalPoints: number;
+  }>;
+  completeChallenge: (challengeId: string, title: string) => Promise<{
+    pointsAwarded: number;
+    totalPoints: number;
+  }>;
+  logLocalGuestActivity: (featureName: string, summary: string, eventType?: Parameters<typeof trackPrivacySafeActivity>[0]) => void;
+  toggleParentSummary: (enabled: boolean) => Promise<void>;
+}
+
+const AppSessionContext = createContext<AppSessionContextValue | null>(null);
+
+export function AppSessionProvider({ children }: { children: React.ReactNode }) {
+  const [user, setUser] = useState<SessionUser | null>(null);
+  const [guestTheme, setGuestTheme] = useState<HeroTheme>("blue-hero");
+  const [guestPoints, setGuestPoints] = useState<number>(0);
+  const [guestLastReadDate, setGuestLastReadDate] = useState<string | null>(null);
+  const [guestCompletedChallenges, setGuestCompletedChallenges] = useState<string[]>([]);
+  const [guestUsedSubmissions, setGuestUsedSubmissions] = useState<string[]>([]);
+  const [recentActivity, setRecentActivity] = useState<ActivityRecord[]>([]);
+  const [rewardHistory, setRewardHistory] = useState<RewardRecord[]>([]);
+  const [activePage, setActivePage] = useState<UserPageId>("home");
+  const [aiStatus, setAiStatus] = useState<UnifiedAIStatus>(() => kindAIController.getStatus());
+
+  useEffect(() => {
+    const unsub = kindAIController.subscribe((snap) => setAiStatus(snap));
+    void kindAIController.initialize();
+    const onBeforeUnload = () => {
+      void kindAIController.unload();
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => {
+      unsub();
+      window.removeEventListener("beforeunload", onBeforeUnload);
+    };
+  }, []);
+
+  const refreshUserProfile = useCallback(async () => {
+    try {
+      const data = await apiRequest<{
+        user: SessionUser;
+        recentActivity: ActivityRecord[];
+        rewardHistory: RewardRecord[];
+      }>("/api/auth/me");
+      setUser(data.user);
+      setRecentActivity(data.recentActivity);
+      setRewardHistory(data.rewardHistory);
+    } catch {
+      setUser(null);
+    }
+  }, []);
+
+  const setAuthenticatedSession = useCallback(
+    (token: string, nextUser: SessionUser) => {
+      setSessionBearerToken(token);
+      setUser(nextUser);
+      void refreshUserProfile();
+    },
+    [refreshUserProfile]
+  );
+
+  const loginUser = useCallback(
+    async (username: string, password: string): Promise<SessionUser> => {
+      const data = await apiRequest<{ token: string; user: SessionUser }>("/api/auth/login", {
+        method: "POST",
+        body: JSON.stringify({ username, password }),
+      });
+      setAuthenticatedSession(data.token, data.user);
+      return data.user;
+    },
+    [setAuthenticatedSession]
+  );
+
+  const registerUser = useCallback(
+    async (username: string, displayName: string, password: string): Promise<SessionUser> => {
+      const data = await apiRequest<{ token: string; user: SessionUser }>("/api/auth/register", {
+        method: "POST",
+        body: JSON.stringify({ username, displayName, password }),
+      });
+      setAuthenticatedSession(data.token, data.user);
+      return data.user;
+    },
+    [setAuthenticatedSession]
+  );
+
+  const logoutUser = useCallback(async () => {
+    try {
+      await apiRequest("/api/auth/logout", { method: "POST" });
+    } catch {
+      // Ignore logout network issues
+    }
+    setSessionBearerToken(null);
+    setUser(null);
+    setRecentActivity([]);
+    setRewardHistory([]);
+  }, []);
+
+  const theme: HeroTheme = user?.theme ?? guestTheme;
+  const points = user?.points ?? guestPoints;
+  const lastReadDate = user?.last_read_date ?? guestLastReadDate;
+
+  const logLocalGuestActivity = useCallback(
+    (
+      featureName: string,
+      summary: string,
+      eventType: Parameters<typeof trackPrivacySafeActivity>[0] = "feature_opened"
+    ) => {
+      void trackPrivacySafeActivity(eventType, featureName, summary);
+      setRecentActivity((prev) => [
+        {
+          id: crypto.randomUUID(),
+          event_type: eventType,
+          feature_name: featureName,
+          summary,
+          created_at: new Date().toISOString(),
+        },
+        ...prev.slice(0, 19),
+      ]);
+    },
+    []
+  );
+
+  const setTheme = useCallback(
+    async (nextTheme: HeroTheme) => {
+      setGuestTheme(nextTheme);
+      if (user) {
+        try {
+          const res = await apiRequest<{ user: SessionUser }>("/api/user/preferences", {
+            method: "PATCH",
+            body: JSON.stringify({ theme: nextTheme }),
+          });
+          setUser(res.user);
+        } catch {
+          // Keep optimistic local switch
+        }
+      }
+    },
+    [user]
+  );
+
+  const toggleParentSummary = useCallback(
+    async (enabled: boolean) => {
+      if (!user) return;
+      const res = await apiRequest<{ user: SessionUser }>("/api/user/preferences", {
+        method: "PATCH",
+        body: JSON.stringify({ parentSummaryEnabled: enabled }),
+      });
+      setUser(res.user);
+    },
+    [user]
+  );
+
+  const submitVerifyAndEarn = useCallback(
+    async (message: string, constructive: boolean) => {
+      const normalized = message.trim().toLowerCase();
+      if (user) {
+        const res = await apiRequest<{ pointsAwarded: number; totalPoints: number }>(
+          "/api/rewards/verify-and-earn",
+          {
+            method: "POST",
+            body: JSON.stringify({ message, constructive }),
+          }
+        );
+        await refreshUserProfile();
+        return {
+          pointsAwarded: res.pointsAwarded,
+          totalPoints: res.totalPoints,
+          note:
+            res.pointsAwarded > 0
+              ? `Awesome! You earned +${res.pointsAwarded} kindness points for a positive message.`
+              : "0 points rewarded — this sentence sounded negative. Check the corrected sentence below!",
+        };
+      }
+
+      if (constructive && guestUsedSubmissions.includes(normalized)) {
+        throw new Error(
+          "You already earned +10 points for that exact message. Write a new positive message!"
+        );
+      }
+      if (constructive) {
+        setGuestUsedSubmissions((prev) => [...prev, normalized]);
+      }
+      const delta = constructive ? 10 : 0;
+      const nextTotal = guestPoints + delta;
+      setGuestPoints(nextTotal);
+      if (delta > 0) {
+        setRewardHistory((prev) => [
+          {
+            id: crypto.randomUUID(),
+            action_type: "verify_and_earn",
+            points_delta: delta,
+            reason: "Positive message verified (+10 pts, session)",
+            created_at: new Date().toISOString(),
+          },
+          ...prev,
+        ]);
+      }
+      logLocalGuestActivity(
+        "Verify & Earn",
+        delta > 0 ? "Earned +10 session points" : "Corrected a negative sentence (0 pts)",
+        delta > 0 ? "reward_earned" : "verify_earn_used"
+      );
+      return {
+        pointsAwarded: delta,
+        totalPoints: nextTotal,
+        note:
+          delta > 0
+            ? "Awesome! +10 points added (sign in on Profile to save points permanently)."
+            : "0 points rewarded — this sentence sounded negative. Check the corrected sentence below!",
+      };
+    },
+    [user, guestUsedSubmissions, guestPoints, refreshUserProfile, logLocalGuestActivity]
+  );
+
+  const claimDailyRead = useCallback(
+    async (elapsedMs: number) => {
+      if (elapsedMs < 4800) {
+        throw new Error("Take 5 seconds to read today's quote first.");
+      }
+      const today = new Date().toISOString().slice(0, 10);
+
+      if (user) {
+        const res = await apiRequest<{
+          pointsAwarded: number;
+          totalPoints: number;
+          lastReadDate: string;
+        }>("/api/rewards/daily-read", {
+          method: "POST",
+          body: JSON.stringify({ elapsedMs }),
+        });
+        await refreshUserProfile();
+        return { pointsAwarded: res.pointsAwarded, totalPoints: res.totalPoints };
+      }
+
+      if (guestLastReadDate === today) {
+        throw new Error("You already claimed today's READ reward. Come back tomorrow!");
+      }
+      setGuestLastReadDate(today);
+      const next = guestPoints + 2;
+      setGuestPoints(next);
+      setRewardHistory((prev) => [
+        {
+          id: crypto.randomUUID(),
+          action_type: "daily_read",
+          points_delta: 2,
+          reason: "Completed daily motivational reading",
+          created_at: new Date().toISOString(),
+        },
+        ...prev,
+      ]);
+      logLocalGuestActivity("Daily Reading", "Earned +2 READ points", "reward_earned");
+      return { pointsAwarded: 2, totalPoints: next };
+    },
+    [user, guestLastReadDate, guestPoints, refreshUserProfile, logLocalGuestActivity]
+  );
+
+  const completeChallenge = useCallback(
+    async (challengeId: string, title: string) => {
+      const today = new Date().toISOString().slice(0, 10);
+      if (user) {
+        const res = await apiRequest<{ pointsAwarded: number; totalPoints: number }>(
+          "/api/rewards/challenge",
+          {
+            method: "POST",
+            body: JSON.stringify({ challengeId, title }),
+          }
+        );
+        await refreshUserProfile();
+        return res;
+      }
+
+      const key = `${challengeId}:${today}`;
+      if (guestCompletedChallenges.includes(key)) {
+        throw new Error("You already completed this challenge today.");
+      }
+      setGuestCompletedChallenges((prev) => [...prev, key]);
+      const next = guestPoints + 10;
+      setGuestPoints(next);
+      setRewardHistory((prev) => [
+        {
+          id: crypto.randomUUID(),
+          action_type: "challenge",
+          points_delta: 10,
+          reason: `Completed challenge: ${title}`,
+          created_at: new Date().toISOString(),
+        },
+        ...prev,
+      ]);
+      logLocalGuestActivity("Rewards", `Completed ${title} (+10 pts)`, "reward_earned");
+      return { pointsAwarded: 10, totalPoints: next };
+    },
+    [user, guestCompletedChallenges, guestPoints, refreshUserProfile, logLocalGuestActivity]
+  );
+
+  const value: AppSessionContextValue = useMemo(
+    () => ({
+      user,
+      isSignedIn: Boolean(user),
+      theme,
+      points,
+      lastReadDate,
+      recentActivity,
+      rewardHistory,
+      aiStatus,
+      activePage,
+      setActivePage,
+      setTheme,
+      refreshUserProfile,
+      loginUser,
+      registerUser,
+      logoutUser,
+      setAuthenticatedSession,
+      submitVerifyAndEarn,
+      claimDailyRead,
+      completeChallenge,
+      logLocalGuestActivity,
+      toggleParentSummary,
+    }),
+    [
+      user,
+      theme,
+      points,
+      lastReadDate,
+      recentActivity,
+      rewardHistory,
+      aiStatus,
+      activePage,
+      setTheme,
+      refreshUserProfile,
+      loginUser,
+      registerUser,
+      logoutUser,
+      setAuthenticatedSession,
+      submitVerifyAndEarn,
+      claimDailyRead,
+      completeChallenge,
+      logLocalGuestActivity,
+      toggleParentSummary,
+    ]
+  );
+
+  return <AppSessionContext.Provider value={value}>{children}</AppSessionContext.Provider>;
+}
+
+export function useAppSession(): AppSessionContextValue {
+  const ctx = useContext(AppSessionContext);
+  if (!ctx) {
+    throw new Error("useAppSession must be used inside AppSessionProvider");
+  }
+  return ctx;
+}
