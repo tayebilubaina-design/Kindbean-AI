@@ -1,8 +1,18 @@
-import { prebuiltAppConfig } from "@mlc-ai/web-llm";
 import type { AIProviderId, HardwareReport, ModelCatalogEntry } from "../types/kindbean";
 
-function lookupPrebuiltRecord(modelId: string) {
-  return prebuiltAppConfig.model_list.find((m) => m.model_id === modelId);
+const VERIFIED_VRAM_MB: Record<string, number> = {
+  "Llama-3.2-1B-Instruct-q4f16_1-MLC": 879,
+  "Llama-3.2-1B-Instruct-q4f32_1-MLC": 1129,
+  "Qwen2.5-1.5B-Instruct-q4f16_1-MLC": 1630,
+  "Qwen2.5-1.5B-Instruct-q4f32_1-MLC": 1889,
+  "Qwen2.5-0.5B-Instruct-q4f16_1-MLC": 945,
+  "Qwen2.5-0.5B-Instruct-q4f32_1-MLC": 1060,
+  "SmolLM2-360M-Instruct-q4f16_1-MLC": 376,
+  "SmolLM2-360M-Instruct-q4f32_1-MLC": 580,
+};
+
+function lookupPrebuiltVram(modelId: string, fallback: number): number {
+  return VERIFIED_VRAM_MB[modelId] ?? fallback;
 }
 
 export const WEBLLM_MODELS: ModelCatalogEntry[] = [
@@ -12,12 +22,8 @@ export const WEBLLM_MODELS: ModelCatalogEntry[] = [
     provider: "webllm",
     displayName: "Llama 3.2 1B Instruct (4-bit)",
     parameterSize: "1.24B",
-    vramRequiredMB: Math.round(
-      lookupPrebuiltRecord("Llama-3.2-1B-Instruct-q4f16_1-MLC")?.vram_required_MB ?? 879
-    ),
-    vramF32RequiredMB: Math.round(
-      lookupPrebuiltRecord("Llama-3.2-1B-Instruct-q4f32_1-MLC")?.vram_required_MB ?? 1129
-    ),
+    vramRequiredMB: lookupPrebuiltVram("Llama-3.2-1B-Instruct-q4f16_1-MLC", 879),
+    vramF32RequiredMB: lookupPrebuiltVram("Llama-3.2-1B-Instruct-q4f32_1-MLC", 1129),
     estimatedDownloadMB: 720,
     contextWindow: 4096,
     license: "Llama 3.2 Community License",
@@ -34,12 +40,8 @@ export const WEBLLM_MODELS: ModelCatalogEntry[] = [
     provider: "webllm",
     displayName: "Qwen 2.5 1.5B Instruct (4-bit)",
     parameterSize: "1.54B",
-    vramRequiredMB: Math.round(
-      lookupPrebuiltRecord("Qwen2.5-1.5B-Instruct-q4f16_1-MLC")?.vram_required_MB ?? 1630
-    ),
-    vramF32RequiredMB: Math.round(
-      lookupPrebuiltRecord("Qwen2.5-1.5B-Instruct-q4f32_1-MLC")?.vram_required_MB ?? 1889
-    ),
+    vramRequiredMB: lookupPrebuiltVram("Qwen2.5-1.5B-Instruct-q4f16_1-MLC", 1630),
+    vramF32RequiredMB: lookupPrebuiltVram("Qwen2.5-1.5B-Instruct-q4f32_1-MLC", 1889),
     estimatedDownloadMB: 1020,
     contextWindow: 4096,
     license: "Apache 2.0",
@@ -56,12 +58,8 @@ export const WEBLLM_MODELS: ModelCatalogEntry[] = [
     provider: "webllm",
     displayName: "Qwen 2.5 0.5B Instruct (4-bit)",
     parameterSize: "0.49B",
-    vramRequiredMB: Math.round(
-      lookupPrebuiltRecord("Qwen2.5-0.5B-Instruct-q4f16_1-MLC")?.vram_required_MB ?? 945
-    ),
-    vramF32RequiredMB: Math.round(
-      lookupPrebuiltRecord("Qwen2.5-0.5B-Instruct-q4f32_1-MLC")?.vram_required_MB ?? 1060
-    ),
+    vramRequiredMB: lookupPrebuiltVram("Qwen2.5-0.5B-Instruct-q4f16_1-MLC", 945),
+    vramF32RequiredMB: lookupPrebuiltVram("Qwen2.5-0.5B-Instruct-q4f32_1-MLC", 1060),
     estimatedDownloadMB: 410,
     contextWindow: 4096,
     license: "Apache 2.0",
@@ -78,12 +76,8 @@ export const WEBLLM_MODELS: ModelCatalogEntry[] = [
     provider: "webllm",
     displayName: "SmolLM2 360M Instruct (4-bit)",
     parameterSize: "360M",
-    vramRequiredMB: Math.round(
-      lookupPrebuiltRecord("SmolLM2-360M-Instruct-q4f16_1-MLC")?.vram_required_MB ?? 376
-    ),
-    vramF32RequiredMB: Math.round(
-      lookupPrebuiltRecord("SmolLM2-360M-Instruct-q4f32_1-MLC")?.vram_required_MB ?? 580
-    ),
+    vramRequiredMB: lookupPrebuiltVram("SmolLM2-360M-Instruct-q4f16_1-MLC", 376),
+    vramF32RequiredMB: lookupPrebuiltVram("SmolLM2-360M-Instruct-q4f32_1-MLC", 580),
     estimatedDownloadMB: 260,
     contextWindow: 4096,
     license: "Apache 2.0",
@@ -191,7 +185,7 @@ export function resolveActualWebLLMModelId(
 }
 
 export function isOfficialWebLLMModel(modelId: string): boolean {
-  return prebuiltAppConfig.model_list.some((m) => m.model_id === modelId);
+  return modelId in VERIFIED_VRAM_MB;
 }
 
 export function recommendWebLLMModel(hardware: HardwareReport | null): ModelCatalogEntry {

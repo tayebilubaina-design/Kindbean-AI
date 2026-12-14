@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { AlertCircle, CheckCircle, FileCheck2, HelpCircle } from "lucide-react";
 import { kindAIController, type UnifiedTruthCheckOutput } from "../../ai/KindAIController";
 import { useAppSession } from "../../context/AppSessionContext";
+import { CloudAIConsentBanner, ProviderNoticeBanner } from "../AI/AIRouterNotice";
 
 const SAMPLE_CLAIMS = [
   {
@@ -102,10 +103,17 @@ export function TruthCheckPage() {
             {loading ? "Exploring..." : "Explore Claim"}
           </button>
         </div>
+
+        <CloudAIConsentBanner />
       </section>
 
       {result && (
-        <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-xs sm:p-8">
+        <div className="space-y-4">
+          <ProviderNoticeBanner
+            modeUsed={result.modeUsed}
+            fallbackNotice={result.fallbackNotice}
+          />
+          <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-xs sm:p-8">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-4">
             <div>
               <div className="text-xs font-medium text-slate-500">Claim Category</div>
@@ -167,6 +175,7 @@ export function TruthCheckPage() {
             </div>
           </div>
         </section>
+        </div>
       )}
     </div>
   );

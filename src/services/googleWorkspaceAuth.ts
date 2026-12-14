@@ -16,22 +16,28 @@ export const GOOGLE_WORKSPACE_SCOPES = [
   "https://www.googleapis.com/auth/spreadsheets.readonly",
 ] as const;
 
-const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
-const auth = getAuth(app);
-
-const provider = new GoogleAuthProvider();
-for (const scope of GOOGLE_WORKSPACE_SCOPES) {
-  provider.addScope(scope);
-}
-provider.setCustomParameters({ prompt: "select_account" });
-
 let isSigningIn = false;
 let cachedAccessToken: string | null = null;
+
+function getWorkspaceAuth() {
+  const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+  return getAuth(app);
+}
+
+function createWorkspaceProvider(): GoogleAuthProvider {
+  const provider = new GoogleAuthProvider();
+  for (const scope of GOOGLE_WORKSPACE_SCOPES) {
+    provider.addScope(scope);
+  }
+  provider.setCustomParameters({ prompt: "select_account" });
+  return provider;
+}
 
 export function initGoogleWorkspaceAuth(
   onAuthSuccess?: (user: User, token: string) => void,
   onAuthFailure?: () => void
 ): () => void {
+  const auth = getWorkspaceAuth();
   return onAuthStateChanged(auth, (user: User | null) => {
     if (user && cachedAccessToken) {
       onAuthSuccess?.(user, cachedAccessToken);
@@ -48,6 +54,8 @@ export async function signInWithGoogleWorkspace(): Promise<{
 }> {
   try {
     isSigningIn = true;
+    const auth = getWorkspaceAuth();
+    const provider = createWorkspaceProvider();
     const result = await signInWithPopup(auth, provider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
@@ -70,5 +78,5 @@ export function clearGoogleWorkspaceAccessToken(): void {
 
 export async function signOutGoogleWorkspace(): Promise<void> {
   cachedAccessToken = null;
-  await auth.signOut();
+  await getWorkspaceAuth().signOut();
 }

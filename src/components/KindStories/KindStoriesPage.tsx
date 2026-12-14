@@ -3,6 +3,7 @@ import { BookOpen, Sparkles } from "lucide-react";
 import { kindAIController, type UnifiedStoryOutput } from "../../ai/KindAIController";
 import { useAppSession } from "../../context/AppSessionContext";
 import { CURATED_STORIES, type KindStory } from "../../services/kindBeanContent";
+import { CloudAIConsentBanner, ProviderNoticeBanner } from "../AI/AIRouterNotice";
 
 const STORY_TOPICS = [
   "Standing up kindly in a group chat",
@@ -74,12 +75,19 @@ export function KindStoriesPage() {
             );
           })}
         </div>
+
+        <CloudAIConsentBanner />
       </section>
 
       {/* Active Story Reader */}
       <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-xs sm:p-8">
         {customStory ? (
-          <div>
+          <div className="space-y-4">
+            <ProviderNoticeBanner
+              modeUsed={customStory.modeUsed}
+              fallbackNotice={customStory.fallbackNotice}
+            />
+            <div>
             <div className="flex items-center justify-between text-xs text-slate-500">
               <span>Interactive Story</span>
               <span>{customStory.modeUsed}</span>
@@ -93,6 +101,7 @@ export function KindStoriesPage() {
             <div className="mt-5 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-800">
               <span className="font-semibold">Think about it: </span>
               {customStory.reflectionPrompt}
+            </div>
             </div>
           </div>
         ) : (
@@ -121,8 +130,8 @@ export function KindStoriesPage() {
         <div className="mt-6 border-t border-slate-100 pt-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="text-xs text-slate-600">
-              {aiStatus.webllm.status === "READY"
-                ? "Create a new story with your local AI:"
+              {aiStatus.gemini.status === "READY" || aiStatus.webllm.status === "READY"
+                ? "Create a new story with AI:"
                 : "Read a bonus topic story:"}
             </div>
             <div className="flex flex-wrap gap-2">

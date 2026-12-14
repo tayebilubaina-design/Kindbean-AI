@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { Check, Copy, Sparkles } from "lucide-react";
 import { kindAIController, type UnifiedRewriteOutput } from "../../ai/KindAIController";
 import { useAppSession } from "../../context/AppSessionContext";
+import { CloudAIConsentBanner, ProviderNoticeBanner } from "../AI/AIRouterNotice";
 
 const SAMPLE_DRAFTS = [
   {
@@ -111,10 +112,16 @@ export function KindnessLabPage() {
             {loading ? "Transforming..." : "Transform Message"}
           </button>
         </div>
+
+        <CloudAIConsentBanner />
       </section>
 
       {result && (
         <section className="space-y-4">
+          <ProviderNoticeBanner
+            modeUsed={result.modeUsed}
+            fallbackNotice={result.fallbackNotice}
+          />
           {/* Side-by-side comparison */}
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <div className="rounded-2xl border border-slate-200 bg-slate-50 p-5">

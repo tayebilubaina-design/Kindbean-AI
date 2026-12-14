@@ -36,6 +36,8 @@ export interface TransformersProgressState {
   progress: number;
   detail: string;
   backend: "webgpu" | "wasm" | null;
+  cacheSupported: boolean;
+  supportedTasks: string[];
   error: string | null;
 }
 
@@ -44,10 +46,14 @@ export class TransformersProvider {
   private zeroShotPipe: any = null;
   private status: AIProviderStatusCode = "BASIC MODE";
   private progress = 0;
-  private detail = "Transformers.js is not loaded yet (lazy-loaded on demand).";
+  private detail = "Model not downloaded yet (~90 MB total, cached in browser after first load).";
   private backend: "webgpu" | "wasm" | null = null;
   private error: string | null = null;
   private cancelled = false;
+
+  private isCacheApiAvailable(): boolean {
+    return typeof window !== "undefined" && "caches" in window;
+  }
 
   getState(): TransformersProgressState {
     return {
@@ -55,6 +61,8 @@ export class TransformersProvider {
       progress: this.progress,
       detail: this.detail,
       backend: this.backend,
+      cacheSupported: this.isCacheApiAvailable(),
+      supportedTasks: ["Tone & Sentiment Classification", "Claim Type & Label Classification"],
       error: this.error,
     };
   }
@@ -71,7 +79,7 @@ export class TransformersProvider {
     this.error = null;
     this.status = "LOADING";
     this.progress = 5;
-    this.detail = "Checking WebGPU and WebAssembly support for Transformers.js...";
+    this.detail = "Checking WebGPU, WebAssembly, and browser cache support...";
     onUpdate?.(this.getState());
 
     const canWebGPU =
@@ -84,17 +92,29 @@ export class TransformersProvider {
 
     if (!canWebGPU && !wasmSupported) {
       this.status = "UNAVAILABLE";
-      this.error = "Neither WebGPU nor WebAssembly is supported in this browser.";
-      this.detail = "Transformers.js cannot run on this browser.";
+      this.error = "Device does not support WebGPU or WebAssembly for local ML models.";
+      this.detail = "Transformers.js is unavailable on this browser.";
       onUpdate?.(this.getState());
       return false;
     }
 
-    const { pipeline, env } = await import("@huggingface/transformers");
+    let transformersMod: typeof import("@huggingface/transformers");
+    try {
+      transformersMod = await import("@huggingface/transformers");
+    } catch {
+      this.status = "ERROR";
+      this.progress = 0;
+      this.error = "Model loading failed: could not load the Transformers.js runtime.";
+      this.detail = "Transformers.js loading failed; other KindBean modes remain available.";
+      onUpdate?.(this.getState());
+      return false;
+    }
+
+    const { pipeline, env } = transformersMod;
 
     try {
       env.allowLocalModels = false;
-      env.useBrowserCache = typeof window !== "undefined" && "caches" in window;
+      env.useBrowserCache = this.isCacheApiAvailable();
     } catch {
       // Ignore env config quirks
     }
@@ -107,7 +127,7 @@ export class TransformersProvider {
         const vals = Array.from(fileMap.values());
         const avg = vals.reduce((a, b) => a + b, 0) / vals.length;
         this.progress = Math.max(8, Math.min(96, Math.round(avg)));
-        this.detail = `Downloading ${info.file} (${Math.round(info.progress)}%)...`;
+        this.detail = `Downloading or loading from cache: ${info.file} (${Math.round(info.progress)}%)...`;
         onUpdate?.(this.getState());
       } else if (info.status) {
         this.detail = `Transformers.js: ${info.status}...`;
@@ -162,7 +182,7 @@ export class TransformersProvider {
       if (this.cancelled || !loaded) {
         this.status = "BASIC MODE";
         this.progress = 0;
-        this.detail = "Transformers.js loading cancelled.";
+        this.detail = "Transformers.js loading cancelled (download stopped).";
         onUpdate?.(this.getState());
         return false;
       }
@@ -172,17 +192,19 @@ export class TransformersProvider {
       this.backend = actualDevice;
       this.status = "READY";
       this.progress = 100;
-      this.detail = `Ready on ${actualDevice.toUpperCase()} (${TRANSFORMERS_SENTIMENT_MODEL.displayName} + ${TRANSFORMERS_CLASSIFIER_MODEL.displayName}).`;
+      this.detail = `Ready on ${actualDevice.toUpperCase()} (${TRANSFORMERS_SENTIMENT_MODEL.displayName} + ${TRANSFORMERS_CLASSIFIER_MODEL.displayName}). Cached in browser for reuse.`;
       onUpdate?.(this.getState());
       return true;
     } catch (err) {
+      const offline = typeof navigator !== "undefined" && navigator.onLine === false;
       this.status = "ERROR";
       this.progress = 0;
-      this.error =
-        err instanceof Error
-          ? err.message
-          : "Could not download or initialize Transformers.js ONNX models.";
-      this.detail = "Transformers.js loading failed; Basic Mode remains active.";
+      this.error = offline
+        ? "Internet connection lost while downloading Transformers.js models (cached models work offline once downloaded)."
+        : err instanceof Error
+        ? `Model loading failed: ${err.message}`
+        : "Model loading failed: could not download or initialize Transformers.js ONNX models.";
+      this.detail = "Transformers.js loading failed; KindBean falls back cleanly.";
       onUpdate?.(this.getState());
       return false;
     }
@@ -239,7 +261,7 @@ export class TransformersProvider {
     this.status = "BASIC MODE";
     this.progress = 0;
     this.error = null;
-    this.detail = "Transformers.js unloaded from memory.";
+    this.detail = "Transformers.js unloaded from memory (browser cache preserved if previously downloaded).";
     onUpdate?.(this.getState());
   }
 }

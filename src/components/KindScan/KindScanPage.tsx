@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { Check, Copy, HelpCircle, SearchCheck, ShieldAlert } from "lucide-react";
 import { kindAIController, type UnifiedKindScanOutput } from "../../ai/KindAIController";
 import { useAppSession } from "../../context/AppSessionContext";
+import { CloudAIConsentBanner, ProviderNoticeBanner } from "../AI/AIRouterNotice";
 
 const EXAMPLE_MESSAGES = [
   {
@@ -136,10 +137,16 @@ export function KindScanPage() {
             {loading ? "Analysing..." : "Analyse"}
           </button>
         </div>
+
+        <CloudAIConsentBanner />
       </section>
 
       {result && (
         <section className="space-y-4">
+          <ProviderNoticeBanner
+            modeUsed={result.modeUsed}
+            fallbackNotice={result.fallbackNotice}
+          />
           {result.adultSupportBanner && (
             <div className="rounded-2xl border border-rose-200 bg-rose-50 p-5 text-sm text-rose-950">
               <div className="flex items-start gap-3">

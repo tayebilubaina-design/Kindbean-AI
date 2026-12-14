@@ -1,18 +1,10 @@
 import crypto from "crypto";
 import fs from "fs";
+import os from "os";
 import path from "path";
 import { DatabaseSync } from "node:sqlite";
 
-const DATA_DIR = path.resolve(process.cwd(), "data");
-if (!fs.existsSync(DATA_DIR)) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-}
-
-const DB_PATH = path.join(DATA_DIR, "kindbean.sqlite");
-
-export const db = new DatabaseSync(DB_PATH);
-
-db.exec(`
+const SCHEMA_SQL = `
   PRAGMA journal_mode = WAL;
   PRAGMA foreign_keys = ON;
 
@@ -93,29 +85,88 @@ db.exec(`
     value TEXT NOT NULL,
     updated_at TEXT NOT NULL
   );
-`);
+`;
 
-const defaultRules: Array<[string, string]> = [
-  ["verify_points", "10"],
-  ["daily_read_points", "2"],
-  ["challenge_points", "10"],
-  ["retention_days", "90"],
-];
+function initializeSchemaAndDefaults(database: DatabaseSync): void {
+  database.exec(SCHEMA_SQL);
 
-const upsertRuleStmt = db.prepare(`
-  INSERT OR IGNORE INTO reward_rules (key, value, updated_at)
-  VALUES (?, ?, ?)
-`);
+  const defaultRules: Array<[string, string]> = [
+    ["verify_points", "10"],
+    ["daily_read_points", "2"],
+    ["challenge_points", "10"],
+    ["retention_days", "90"],
+  ];
 
-const nowIso = new Date().toISOString();
-for (const [key, value] of defaultRules) {
-  upsertRuleStmt.run(key, value, nowIso);
+  const upsertRuleStmt = database.prepare(`
+    INSERT OR IGNORE INTO reward_rules (key, value, updated_at)
+    VALUES (?, ?, ?)
+  `);
+
+  const nowIso = new Date().toISOString();
+  for (const [key, value] of defaultRules) {
+    upsertRuleStmt.run(key, value, nowIso);
+  }
+
+  // Upgrade legacy 5-point Verify & Earn default to 10 points
+  database
+    .prepare(
+      "UPDATE reward_rules SET value = '10', updated_at = ? WHERE key = 'verify_points' AND value = '5'"
+    )
+    .run(nowIso);
 }
 
-// Upgrade legacy 5-point Verify & Earn default to 10 points
-db.prepare(
-  "UPDATE reward_rules SET value = '10', updated_at = ? WHERE key = 'verify_points' AND value = '5'"
-).run(nowIso);
+function openWritableDatabase(): DatabaseSync {
+  const primaryDir = path.resolve(process.cwd(), "data");
+  const primaryPath = path.join(primaryDir, "kindbean.sqlite");
+
+  try {
+    if (!fs.existsSync(primaryDir)) {
+      fs.mkdirSync(primaryDir, { recursive: true });
+    }
+    const primaryDb = new DatabaseSync(primaryPath);
+    try {
+      initializeSchemaAndDefaults(primaryDb);
+      return primaryDb;
+    } catch (err) {
+      try {
+        primaryDb.close();
+      } catch {
+        // Ignore close error
+      }
+      throw err;
+    }
+  } catch (primaryErr) {
+    const tmpDir = path.join(os.tmpdir(), "kindbean-data");
+    const tmpPath = path.join(tmpDir, "kindbean.sqlite");
+    console.warn(
+      `[KindBean DB] Primary database at "${primaryPath}" is not writable (${
+        primaryErr instanceof Error ? primaryErr.message : String(primaryErr)
+      }). Falling back to writable path "${tmpPath}".`
+    );
+
+    try {
+      if (!fs.existsSync(tmpDir)) {
+        fs.mkdirSync(tmpDir, { recursive: true });
+      }
+      if (fs.existsSync(primaryPath) && !fs.existsSync(tmpPath)) {
+        try {
+          fs.copyFileSync(primaryPath, tmpPath);
+        } catch {
+          // Ignore copy failure if primary file isn't readable
+        }
+      }
+      const tmpDb = new DatabaseSync(tmpPath);
+      initializeSchemaAndDefaults(tmpDb);
+      return tmpDb;
+    } catch {
+      const memoryDb = new DatabaseSync(":memory:");
+      initializeSchemaAndDefaults(memoryDb);
+      return memoryDb;
+    }
+  }
+}
+
+export const db: DatabaseSync = openWritableDatabase();
 
 export function redactSecrets(input: string): string {
   return input

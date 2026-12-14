@@ -18,6 +18,7 @@ export type HeroTheme = "blue-hero" | "pink-hero";
 export type UserPageId =
   | "home"
   | "verify-earn"
+  | "kindscan"
   | "empathybot"
   | "truthcheck"
   | "kindness-lab"

@@ -2,12 +2,14 @@ import React, { useEffect, useRef, useState } from "react";
 import { Lock, RotateCcw, Send, ShieldAlert, Sparkles, Square } from "lucide-react";
 import { kindAIController } from "../../ai/KindAIController";
 import { useAppSession } from "../../context/AppSessionContext";
+import { CloudAIConsentBanner, ProviderNoticeBanner } from "../AI/AIRouterNotice";
 
 interface BubbleMessage {
   id: string;
   role: "user" | "assistant";
   content: string;
   modeUsed?: string;
+  fallbackNotice?: string;
 }
 
 const STARTERS = [
@@ -68,6 +70,7 @@ export function EmpathyBotPage() {
           role: "assistant",
           content: res.text || "Let's pause and try again when you're ready.",
           modeUsed: res.modeUsed,
+          fallbackNotice: res.fallbackNotice,
         },
       ]);
 
@@ -134,23 +137,28 @@ export function EmpathyBotPage() {
           </div>
         </div>
 
-        {/* Gentle non-technical local AI activation option */}
+        <CloudAIConsentBanner secretMode={secretMode} />
+
+        {/* Optional on-device WebLLM backup prompt */}
         {aiStatus.webllm.status !== "READY" && (
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-700">
             <div>
               {aiStatus.webllm.status === "LOADING" ? (
                 <span>
-                  Preparing smart local replies on your device ({aiStatus.webllm.progress}%)...
+                  Preparing local WebLLM backup on your device ({aiStatus.webllm.progress}%)...
                 </span>
               ) : aiStatus.webllm.status === "UNAVAILABLE" ? (
                 <span>
-                  Smart local replies aren&apos;t supported on this browser, so KindBean is using its
-                  friendly built-in helper.
+                  Local WebLLM isn&apos;t supported on this browser; KindBean will use{" "}
+                  {aiStatus.gemini.status === "READY"
+                    ? "Google Gemini (Primary AI)"
+                    : "its built-in friendly helper"}
+                  .
                 </span>
               ) : (
                 <span>
-                  Want fuller, personalized AI replies on your own device? You can turn on Smart
-                  Local Replies anytime.
+                  Active mode: <strong>{aiStatus.primaryProviderLabel}</strong>. Want an optional
+                  offline-capable AI backup? You can download WebLLM in your browser anytime.
                 </span>
               )}
             </div>
@@ -161,7 +169,7 @@ export function EmpathyBotPage() {
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 whitespace-nowrap shrink-0"
               >
                 <Sparkles className="h-3.5 w-3.5" />
-                Turn On Smart Local Replies
+                Turn On Local WebLLM Backup
               </button>
             )}
           </div>
@@ -171,7 +179,7 @@ export function EmpathyBotPage() {
       <section className="flex flex-col rounded-3xl border border-slate-200 bg-white shadow-xs">
         <div className="flex items-center justify-between border-b border-slate-100 px-6 py-3.5">
           <span className="text-xs font-medium text-slate-500">
-            {aiStatus.activeModeLabel}
+            {aiStatus.primaryProviderLabel}
           </span>
           <button
             type="button"
@@ -182,6 +190,12 @@ export function EmpathyBotPage() {
             New Chat
           </button>
         </div>
+
+        {!aiStatus.isOnline && (
+          <div className="px-6 pt-4">
+            <ProviderNoticeBanner />
+          </div>
+        )}
 
         <div className="max-h-[440px] min-h-[300px] space-y-4 overflow-y-auto px-6 py-5">
           {messages.length === 0 && !streamingText ? (
@@ -221,6 +235,11 @@ export function EmpathyBotPage() {
                   <span className="mt-1 text-[11px] text-slate-400">
                     {m.role === "user" ? "You" : m.modeUsed ?? "KindBean"}
                   </span>
+                  {m.role === "assistant" && m.fallbackNotice && (
+                    <span className="mt-0.5 max-w-2xl text-[11px] text-amber-800">
+                      {m.fallbackNotice}
+                    </span>
+                  )}
                 </div>
               ))}
 

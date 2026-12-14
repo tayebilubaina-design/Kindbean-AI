@@ -14,6 +14,7 @@ import {
   type UnifiedVerifyAndEarnOutput,
 } from "../../ai/KindAIController";
 import { useAppSession } from "../../context/AppSessionContext";
+import { CloudAIConsentBanner, ProviderNoticeBanner } from "../AI/AIRouterNotice";
 
 const SAMPLE_SENTENCES = [
   {
@@ -183,10 +184,16 @@ export function VerifyAndEarnPage() {
             Positive message = +10 pts · Negative sentence = 0 pts + corrected sentence
           </span>
         </div>
+
+        <CloudAIConsentBanner />
       </section>
 
       {result && (
         <section className="space-y-4">
+          <ProviderNoticeBanner
+            modeUsed={result.analysis.modeUsed}
+            fallbackNotice={result.analysis.fallbackNotice}
+          />
           {result.analysis.adultSupportBanner && (
             <div className="rounded-2xl border border-rose-200 bg-rose-50 p-5 text-sm text-rose-950">
               <div className="flex items-start gap-3">

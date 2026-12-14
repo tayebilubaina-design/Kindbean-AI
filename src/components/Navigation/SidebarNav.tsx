@@ -7,6 +7,7 @@ import {
   FileCheck2,
   Home,
   MessageCircleHeart,
+  SearchCheck,
   Sparkles,
   UserCircle2,
 } from "lucide-react";
@@ -19,6 +20,7 @@ const NAV_LINKS: Array<{
 }> = [
   { id: "home", label: "Home", icon: Home },
   { id: "verify-earn", label: "Verify & Earn", icon: BadgeCheck },
+  { id: "kindscan", label: "KindScan", icon: SearchCheck },
   { id: "empathybot", label: "EmpathyBot", icon: MessageCircleHeart },
   { id: "truthcheck", label: "TruthCheck", icon: FileCheck2 },
   { id: "kindness-lab", label: "Kindness Lab", icon: Sparkles },

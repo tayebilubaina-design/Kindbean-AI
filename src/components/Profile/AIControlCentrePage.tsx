@@ -1,6 +1,21 @@
 import React, { useEffect } from "react";
-import { ArrowLeft, Cpu, Download, RefreshCw, ShieldAlert, Trash2 } from "lucide-react";
-import { kindAIController } from "../../ai/KindAIController";
+import {
+  ArrowLeft,
+  Cloud,
+  Cpu,
+  Download,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  Wifi,
+  WifiOff,
+} from "lucide-react";
+import {
+  kindBeanAIRouter,
+  type PreferredAIProvider,
+} from "../../ai/KindBeanAIRouter";
 import {
   TRANSFORMERS_CLASSIFIER_MODEL,
   TRANSFORMERS_SENTIMENT_MODEL,
@@ -12,7 +27,7 @@ export function AIControlCentrePage() {
   const { aiStatus, setActivePage } = useAppSession();
 
   useEffect(() => {
-    void kindAIController.refreshWebLLMHardware(true);
+    void kindBeanAIRouter.refreshWebLLMHardware(true);
   }, []);
 
   const statusBadgeColor = (code: string) => {
@@ -30,6 +45,10 @@ export function AIControlCentrePage() {
     }
   };
 
+  const hw = aiStatus.webllm.hardware;
+  const totalTransformersMB =
+    TRANSFORMERS_SENTIMENT_MODEL.approxSizeMB + TRANSFORMERS_CLASSIFIER_MODEL.approxSizeMB;
+
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
@@ -43,79 +62,306 @@ export function AIControlCentrePage() {
         </button>
       </div>
 
+      {/* Overview & KindBean AI Router Controls */}
       <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-xs sm:p-8">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <h1 className="font-display text-2xl font-bold text-slate-900">AI Control Centre</h1>
-            <p className="mt-1 text-sm text-slate-600">
-              Honest technical status for KindBean&apos;s local and optional AI providers. Local
-              inference runs on your device only when a local model status is READY.
+            <h1 className="font-display text-2xl font-bold text-slate-900">
+              AI Control Centre
+            </h1>
+            <p className="mt-1 max-w-2xl text-sm text-slate-600">
+              Manage KindBean&apos;s multi-AI router: <strong>Google Gemini (Primary)</strong>,{" "}
+              <strong>Transformers.js (Lightweight Backup)</strong>, and{" "}
+              <strong>WebLLM (Advanced Local Backup)</strong>. You never need to download all
+              three—KindBean keeps working even if all AI models are unavailable.
             </p>
           </div>
-          <span
-            className={`rounded-xl border px-3 py-1.5 font-mono text-xs font-semibold ${statusBadgeColor(
-              aiStatus.overallStatus
-            )}`}
-          >
-            {aiStatus.overallStatus}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className={`inline-flex items-center gap-1 rounded-xl border px-3 py-1.5 text-xs font-semibold ${
+                aiStatus.isOnline
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                  : "border-amber-200 bg-amber-50 text-amber-800"
+              }`}
+            >
+              {aiStatus.isOnline ? (
+                <>
+                  <Wifi className="h-3.5 w-3.5" />
+                  Online
+                </>
+              ) : (
+                <>
+                  <WifiOff className="h-3.5 w-3.5" />
+                  Offline
+                </>
+              )}
+            </span>
+            <span
+              className={`rounded-xl border px-3 py-1.5 font-mono text-xs font-semibold ${statusBadgeColor(
+                aiStatus.overallStatus
+              )}`}
+            >
+              {aiStatus.overallStatus}
+            </span>
+          </div>
         </div>
 
-        <div className="mt-5 grid grid-cols-2 gap-4 border-t border-slate-100 pt-5 text-xs sm:grid-cols-4">
-          <div>
-            <div className="text-slate-500">Current AI Mode</div>
-            <div className="mt-0.5 font-semibold text-slate-900">{aiStatus.activeModeLabel}</div>
+        <div className="mt-5 grid grid-cols-1 gap-4 border-t border-slate-100 pt-5 text-xs sm:grid-cols-2 lg:grid-cols-4">
+          <div className="rounded-2xl border border-slate-100 bg-slate-50 p-3.5">
+            <div className="text-slate-500">Active Primary Route</div>
+            <div className="mt-1 font-semibold text-slate-900">
+              {aiStatus.primaryProviderLabel}
+            </div>
+            <div className="mt-0.5 text-[11px] text-slate-500">{aiStatus.activeModeLabel}</div>
           </div>
-          <div>
-            <div className="text-slate-500">WebGPU Support</div>
-            <div className="mt-0.5 font-mono font-semibold text-slate-900">
+
+          <div className="rounded-2xl border border-slate-100 bg-slate-50 p-3.5">
+            <div className="text-slate-500">Device &amp; Browser Compatibility</div>
+            <div className="mt-1 font-mono font-semibold text-slate-900">
+              WebGPU:{" "}
               {aiStatus.webgpuAvailable
-                ? aiStatus.webllm.hardware?.shaderF16Supported
-                  ? "Available (FP16)"
-                  : "Available (FP32)"
-                : "Unavailable"}
+                ? hw?.shaderF16Supported
+                  ? "Yes (FP16)"
+                  : "Yes (FP32)"
+                : "No"}
+            </div>
+            <div className="mt-0.5 font-mono text-[11px] text-slate-600">
+              WASM: {aiStatus.wasmAvailable ? "Yes" : "No"}
+              {hw?.storageAvailableMB !== null && hw?.storageAvailableMB !== undefined
+                ? ` · Free cache ~${hw.storageAvailableMB} MB`
+                : ""}
             </div>
           </div>
-          <div>
-            <div className="text-slate-500">WASM Support</div>
-            <div className="mt-0.5 font-mono font-semibold text-slate-900">
-              {aiStatus.wasmAvailable ? "Available" : "Unavailable"}
-            </div>
-          </div>
-          <div>
-            <div className="text-slate-500">Preferred Routing</div>
+
+          <div className="rounded-2xl border border-slate-100 bg-slate-50 p-3.5">
+            <label htmlFor="manual-provider" className="block text-slate-500">
+              Manual Provider Choice
+            </label>
             <select
+              id="manual-provider"
               value={aiStatus.preferredProvider}
               onChange={(e) =>
-                kindAIController.setPreferredProvider(
-                  e.target.value as typeof aiStatus.preferredProvider
-                )
+                kindBeanAIRouter.setPreferredProvider(e.target.value as PreferredAIProvider)
               }
-              className="mt-0.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-900"
+              className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-900"
             >
-              <option value="auto-local">Auto Local (Transformers + WebLLM)</option>
-              <option value="webllm">Prefer WebLLM</option>
-              <option value="transformers">Prefer Transformers.js</option>
-              <option value="basic">Basic Mode Only</option>
-              {aiStatus.gemini.serverConfigured && (
-                <option value="gemini">Cloud Gemini Proxy</option>
-              )}
+              <option value="auto">Automatic (Gemini → Backup → Helper)</option>
+              <option value="gemini">Google Gemini (Primary AI)</option>
+              <option value="transformers">Transformers.js (Classification)</option>
+              <option value="webllm">WebLLM (Local LLM)</option>
+              <option value="basic">Built-in Non-AI Helper Only</option>
             </select>
+          </div>
+
+          <div className="rounded-2xl border border-slate-100 bg-slate-50 p-3.5">
+            <div className="text-slate-500">Automatic AI Switching</div>
+            <div className="mt-1.5 flex items-center justify-between gap-2">
+              <span className="font-semibold text-slate-900">
+                {aiStatus.autoSwitchEnabled ? "Enabled" : "Disabled (Manual)"}
+              </span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={aiStatus.autoSwitchEnabled}
+                onClick={() =>
+                  kindBeanAIRouter.setAutoSwitchEnabled(!aiStatus.autoSwitchEnabled)
+                }
+                className={`rounded-lg px-3 py-1 text-xs font-semibold transition-colors ${
+                  aiStatus.autoSwitchEnabled
+                    ? "bg-emerald-600 text-white hover:bg-emerald-700"
+                    : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+                }`}
+              >
+                {aiStatus.autoSwitchEnabled ? "ON" : "OFF"}
+              </button>
+            </div>
+            <p className="mt-1 text-[11px] text-slate-500">
+              Switches automatically if Gemini quota runs out or a connection drops.
+            </p>
           </div>
         </div>
       </section>
 
-      {/* Provider 1: WebLLM */}
+      {/* 1. Primary AI: Google Gemini */}
+      <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <Cloud className="h-5 w-5 text-sky-700" />
+            <div>
+              <h2 className="font-display text-lg font-bold text-slate-900">
+                1. Google Gemini API — Primary AI
+              </h2>
+              <p className="text-xs text-slate-500">
+                Runs via KindBean&apos;s server ({aiStatus.gemini.modelName}). Server key stays
+                hidden on the backend—never stored in browser code.
+              </p>
+            </div>
+          </div>
+          <span
+            className={`rounded-xl border px-3 py-1 font-mono text-xs font-semibold ${statusBadgeColor(
+              aiStatus.gemini.status
+            )}`}
+          >
+            {aiStatus.gemini.status}
+          </span>
+        </div>
+
+        <div className="mt-4 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-700">
+          <div className="font-semibold text-slate-900">Status &amp; Privacy Details</div>
+          <p className="mt-1 leading-relaxed">{aiStatus.gemini.detail}</p>
+          <p className="mt-1.5 text-slate-600">
+            <strong>External AI Notice:</strong> When allowed, only the text you type into a tool
+            (never your username, password, or account ID) is sent to Google Gemini through our
+            server.
+          </p>
+          {aiStatus.gemini.cooldownRemainingSec > 0 && (
+            <p className="mt-2 font-medium text-amber-800">
+              Cooldown active: {aiStatus.gemini.cooldownRemainingSec}s remaining before Gemini is
+              tried again (prevents repeated quota errors).
+            </p>
+          )}
+        </div>
+
+        <div className="mt-4 flex flex-wrap gap-2">
+          {aiStatus.gemini.serverConfigured && (
+            <button
+              type="button"
+              onClick={() =>
+                kindBeanAIRouter.enableGemini(aiStatus.cloudConsentDecision !== "granted")
+              }
+              className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition-colors ${
+                aiStatus.cloudConsentDecision === "granted"
+                  ? "border border-slate-200 bg-white text-slate-800 hover:bg-slate-50"
+                  : "bg-sky-600 text-white hover:bg-sky-700"
+              }`}
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              {aiStatus.cloudConsentDecision === "granted"
+                ? "Disable External Gemini AI"
+                : "Allow Google Gemini (Primary AI)"}
+            </button>
+          )}
+
+          {(aiStatus.gemini.lastErrorCode || aiStatus.gemini.cooldownRemainingSec > 0) && (
+            <button
+              type="button"
+              onClick={() => void kindBeanAIRouter.resetGeminiCooldown()}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Reset Gemini Cooldown &amp; Recheck
+            </button>
+          )}
+        </div>
+      </section>
+
+      {/* 2. Lightweight Backup AI: Hugging Face Transformers.js */}
+      <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <Sparkles className="h-5 w-5 text-emerald-700" />
+            <div>
+              <h2 className="font-display text-lg font-bold text-slate-900">
+                2. Hugging Face Transformers.js — Lightweight Backup AI
+              </h2>
+              <p className="text-xs text-slate-500">
+                {TRANSFORMERS_SENTIMENT_MODEL.displayName} (~
+                {TRANSFORMERS_SENTIMENT_MODEL.approxSizeMB} MB) +{" "}
+                {TRANSFORMERS_CLASSIFIER_MODEL.displayName} (~
+                {TRANSFORMERS_CLASSIFIER_MODEL.approxSizeMB} MB)
+              </p>
+            </div>
+          </div>
+          <span
+            className={`rounded-xl border px-3 py-1 font-mono text-xs font-semibold ${statusBadgeColor(
+              aiStatus.transformers.status
+            )}`}
+          >
+            {aiStatus.transformers.status}
+          </span>
+        </div>
+
+        <div className="mt-3 rounded-2xl border border-slate-100 bg-slate-50 p-3.5 text-xs text-slate-600">
+          <div>
+            <strong>Supported tasks:</strong> Verify &amp; Earn sentiment checks, KindScan tone
+            signals, and TruthCheck claim classification.{" "}
+            <span className="text-slate-500">
+              (Not used as a replacement for generative conversation in EmpathyBot or Kindness
+              Lab.)
+            </span>
+          </div>
+          <div className="mt-1">
+            <strong>Browser Cache:</strong>{" "}
+            {aiStatus.transformers.cacheSupported
+              ? "Supported — downloaded weights are cached locally so repeat visits don't re-download."
+              : "Unavailable in this browser session."}
+          </div>
+        </div>
+
+        <div className="mt-4">
+          <div className="flex items-center justify-between text-xs text-slate-600">
+            <span>{aiStatus.transformers.detail}</span>
+            <span className="font-mono tabular-nums">{aiStatus.transformers.progress}%</span>
+          </div>
+          <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-slate-100">
+            <div
+              className="h-full bg-emerald-600 transition-all duration-200"
+              style={{ width: `${aiStatus.transformers.progress}%` }}
+            />
+          </div>
+          {aiStatus.transformers.error && (
+            <div className="mt-3 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
+              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{aiStatus.transformers.error}</span>
+            </div>
+          )}
+        </div>
+
+        <div className="mt-4 flex flex-wrap gap-2">
+          {aiStatus.transformers.status === "LOADING" ? (
+            <button
+              type="button"
+              onClick={() => void kindBeanAIRouter.transformers.unload()}
+              className="rounded-xl border border-rose-300 bg-rose-50 px-4 py-2 text-xs font-semibold text-rose-700"
+            >
+              Cancel Download
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void kindBeanAIRouter.loadTransformers()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+            >
+              <Download className="h-3.5 w-3.5" />
+              {aiStatus.transformers.status === "READY"
+                ? "Transformers.js Loaded"
+                : `Download & Load (~${totalTransformersMB} MB)`}
+            </button>
+          )}
+          {aiStatus.transformers.status === "READY" && (
+            <button
+              type="button"
+              onClick={() => void kindBeanAIRouter.transformers.unload()}
+              className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              Unload From Memory
+            </button>
+          )}
+        </div>
+      </section>
+
+      {/* 3. Advanced Local Backup: WebLLM */}
       <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-xs">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <Cpu className="h-5 w-5 text-sky-700" />
             <div>
               <h2 className="font-display text-lg font-bold text-slate-900">
-                WebLLM (Local Conversational LLM)
+                3. WebLLM — Advanced Local AI Backup
               </h2>
               <p className="text-xs text-slate-500">
-                Powers EmpathyBot, Kindness Lab rewrites, contextual explanations, and Kind Stories.
+                Optional on-device language model for EmpathyBot, Kindness Lab, Kind Stories, and
+                full local backup when Gemini is unavailable. Only downloaded if you click Download.
               </p>
             </div>
           </div>
@@ -127,6 +373,19 @@ export function AIControlCentrePage() {
             {aiStatus.webllm.status}
           </span>
         </div>
+
+        {hw && (
+          <div className="mt-4 rounded-2xl border border-slate-100 bg-slate-50 p-3.5 text-xs text-slate-700">
+            <div className="font-semibold text-slate-900">{hw.headline}</div>
+            <p className="mt-0.5 text-slate-600">{hw.summary}</p>
+            {hw.deviceMemoryGB !== null && (
+              <p className="mt-1 text-[11px] text-slate-500">
+                Device RAM reported: ~{hw.deviceMemoryGB} GB · Browser: {hw.browserName}{" "}
+                {hw.browserVersion}
+              </p>
+            )}
+          </div>
+        )}
 
         <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
           {WEBLLM_MODELS.map((m) => {
@@ -141,22 +400,23 @@ export function AIControlCentrePage() {
               >
                 <button
                   type="button"
-                  onClick={() => kindAIController.selectWebLLMModel(m.id)}
+                  onClick={() => kindBeanAIRouter.selectWebLLMModel(m.id)}
                   className="text-left"
                 >
                   <div className="font-semibold text-slate-900">{m.displayName}</div>
                   <div className="mt-0.5 font-mono text-[11px] text-slate-500">{m.id}</div>
                   <div className="mt-1 text-slate-600 tabular-nums">
-                    VRAM ~{m.vramRequiredMB} MB · Download ~{m.estimatedDownloadMB} MB · {m.license}
-                    {cached ? " · Cached" : ""}
+                    Download ~{m.estimatedDownloadMB} MB · VRAM ~{m.vramRequiredMB} MB ·{" "}
+                    {m.license}
+                    {cached ? " · Cached on Device" : ""}
                   </div>
                 </button>
                 {cached && (
                   <button
                     type="button"
-                    onClick={() => void kindAIController.clearWebLLMCache(m.id)}
+                    onClick={() => void kindBeanAIRouter.clearWebLLMCache(m.id)}
                     className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-500 hover:text-rose-600"
-                    title="Delete cached model"
+                    title="Delete cached WebLLM model"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
@@ -180,10 +440,7 @@ export function AIControlCentrePage() {
           {aiStatus.webllm.error && (
             <div className="mt-3 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
               <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
-              <div>
-                <strong>Recovery:</strong> {aiStatus.webllm.error} — Use Basic Mode or
-                Transformers.js (WASM) if WebGPU is blocked or low on memory.
-              </div>
+              <div>{aiStatus.webllm.error}</div>
             </div>
           )}
         </div>
@@ -192,26 +449,30 @@ export function AIControlCentrePage() {
           {aiStatus.webllm.status === "LOADING" ? (
             <button
               type="button"
-              onClick={() => void kindAIController.webllm.unload()}
+              onClick={() => void kindBeanAIRouter.webllm.unload()}
               className="rounded-xl border border-rose-300 bg-rose-50 px-4 py-2 text-xs font-semibold text-rose-700"
             >
-              Cancel Loading
+              Cancel Download
             </button>
           ) : (
             <button
               type="button"
               disabled={!aiStatus.webgpuAvailable}
-              onClick={() => void kindAIController.loadWebLLM()}
+              onClick={() => void kindBeanAIRouter.loadWebLLM()}
               className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-700 disabled:bg-slate-300"
             >
               <Download className="h-3.5 w-3.5" />
-              {aiStatus.webllm.status === "READY" ? "WebLLM Loaded" : "Load WebLLM"}
+              {aiStatus.webllm.status === "READY"
+                ? "WebLLM Loaded"
+                : aiStatus.webllm.cachedModels[aiStatus.webllm.selectedModel.id]
+                ? `Initialise Cached Model (${aiStatus.webllm.selectedModel.displayName})`
+                : `Download & Initialise (~${aiStatus.webllm.selectedModel.estimatedDownloadMB} MB)`}
             </button>
           )}
           {aiStatus.webllm.status === "READY" && (
             <button
               type="button"
-              onClick={() => void kindAIController.webllm.unload()}
+              onClick={() => void kindBeanAIRouter.webllm.unload()}
               className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
             >
               Unload WebLLM
@@ -219,114 +480,13 @@ export function AIControlCentrePage() {
           )}
           <button
             type="button"
-            onClick={() => void kindAIController.refreshWebLLMHardware(true)}
+            onClick={() => void kindBeanAIRouter.refreshWebLLMHardware(true)}
             className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
           >
             <RefreshCw className="h-3.5 w-3.5" />
-            Re-check WebGPU
+            Recheck Compatibility
           </button>
         </div>
-      </section>
-
-      {/* Provider 2: Transformers.js */}
-      <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-xs">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="font-display text-lg font-bold text-slate-900">
-              Transformers.js (Local Sentiment &amp; Classification)
-            </h2>
-            <p className="text-xs text-slate-500">
-              {TRANSFORMERS_SENTIMENT_MODEL.displayName} (~{TRANSFORMERS_SENTIMENT_MODEL.approxSizeMB} MB) +{" "}
-              {TRANSFORMERS_CLASSIFIER_MODEL.displayName} (~{TRANSFORMERS_CLASSIFIER_MODEL.approxSizeMB} MB)
-            </p>
-          </div>
-          <span
-            className={`rounded-xl border px-3 py-1 font-mono text-xs font-semibold ${statusBadgeColor(
-              aiStatus.transformers.status
-            )}`}
-          >
-            {aiStatus.transformers.status}
-          </span>
-        </div>
-
-        <div className="mt-4">
-          <div className="flex items-center justify-between text-xs text-slate-600">
-            <span>{aiStatus.transformers.detail}</span>
-            <span className="font-mono tabular-nums">{aiStatus.transformers.progress}%</span>
-          </div>
-          <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-slate-100">
-            <div
-              className="h-full bg-emerald-600 transition-all duration-200"
-              style={{ width: `${aiStatus.transformers.progress}%` }}
-            />
-          </div>
-          {aiStatus.transformers.error && (
-            <p className="mt-2 text-xs text-rose-700">{aiStatus.transformers.error}</p>
-          )}
-        </div>
-
-        <div className="mt-4 flex flex-wrap gap-2">
-          {aiStatus.transformers.status === "LOADING" ? (
-            <button
-              type="button"
-              onClick={() => void kindAIController.transformers.unload()}
-              className="rounded-xl border border-rose-300 bg-rose-50 px-4 py-2 text-xs font-semibold text-rose-700"
-            >
-              Cancel Loading
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => void kindAIController.loadTransformers()}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
-            >
-              <Download className="h-3.5 w-3.5" />
-              {aiStatus.transformers.status === "READY"
-                ? "Transformers.js Ready"
-                : "Load Transformers.js (~90 MB)"}
-            </button>
-          )}
-          {aiStatus.transformers.status === "READY" && (
-            <button
-              type="button"
-              onClick={() => void kindAIController.transformers.unload()}
-              className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-            >
-              Unload Transformers.js
-            </button>
-          )}
-        </div>
-      </section>
-
-      {/* Provider 3: Gemini (Optional Server Proxy) */}
-      <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-xs">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="font-display text-lg font-bold text-slate-900">
-              Gemini Cloud Provider (Optional Server Route)
-            </h2>
-            <p className="text-xs text-slate-500">{aiStatus.gemini.detail}</p>
-          </div>
-          <span
-            className={`rounded-xl border px-3 py-1 font-mono text-xs font-semibold ${statusBadgeColor(
-              aiStatus.gemini.status
-            )}`}
-          >
-            {aiStatus.gemini.status}
-          </span>
-        </div>
-
-        {aiStatus.gemini.serverConfigured && (
-          <div className="mt-4">
-            <button
-              type="button"
-              onClick={() => kindAIController.enableGemini(!aiStatus.gemini.enabled)}
-              className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100"
-            >
-              {aiStatus.gemini.enabled ? "Disable Cloud Fallback" : "Enable Cloud Fallback"}
-            </button>
-          </div>
-        )}
       </section>
     </div>
   );

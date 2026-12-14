@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from "react";
+import React, { Suspense, lazy, useEffect, useState } from "react";
 import { AppSessionProvider, useAppSession } from "./context/AppSessionContext";
 import { SidebarNav } from "./components/Navigation/SidebarNav";
 import { HomeDashboard } from "./components/Dashboard/HomeDashboard";
 import { VerifyAndEarnPage } from "./components/VerifyAndEarn/VerifyAndEarnPage";
+import { KindScanPage } from "./components/KindScan/KindScanPage";
 import { EmpathyBotPage } from "./components/EmpathyBot/EmpathyBotPage";
 import { TruthCheckPage } from "./components/TruthCheck/TruthCheckPage";
 import { KindnessLabPage } from "./components/KindnessLab/KindnessLabPage";
@@ -11,7 +12,10 @@ import { RewardsPage } from "./components/Rewards/RewardsPage";
 import { ActivityPage } from "./components/Activity/ActivityPage";
 import { ProfilePage } from "./components/Profile/ProfilePage";
 import { AIControlCentrePage } from "./components/Profile/AIControlCentrePage";
-import { AdminLayout } from "./admin/AdminLayout";
+
+const AdminLayout = lazy(() =>
+  import("./admin/AdminLayout").then((m) => ({ default: m.AdminLayout }))
+);
 
 function KindBeanRouter() {
   const { activePage, theme } = useAppSession();
@@ -33,7 +37,17 @@ function KindBeanRouter() {
   };
 
   if (pathname.startsWith("/admin")) {
-    return <AdminLayout onBackToApp={() => navigateTo("/")} />;
+    return (
+      <Suspense
+        fallback={
+          <div className="flex min-h-screen items-center justify-center bg-[#0B1324] text-sm text-slate-300">
+            Loading Admin Portal...
+          </div>
+        }
+      >
+        <AdminLayout onBackToApp={() => navigateTo("/")} />
+      </Suspense>
+    );
   }
 
   const canvasBg =
@@ -49,6 +63,7 @@ function KindBeanRouter() {
         <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-6 sm:px-8 sm:py-8">
           {activePage === "home" && <HomeDashboard />}
           {activePage === "verify-earn" && <VerifyAndEarnPage />}
+          {activePage === "kindscan" && <KindScanPage />}
           {activePage === "empathybot" && <EmpathyBotPage />}
           {activePage === "truthcheck" && <TruthCheckPage />}
           {activePage === "kindness-lab" && <KindnessLabPage />}
@@ -72,10 +87,52 @@ function KindBeanRouter() {
   );
 }
 
+class AppErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: "" };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return {
+      hasError: true,
+      message: error?.message || "Something went wrong loading KindBean.",
+    };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="flex min-h-screen items-center justify-center bg-slate-50 p-6 text-slate-900">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-xs">
+            <h1 className="font-display text-xl font-bold text-slate-900">
+              KindBean ran into a display issue
+            </h1>
+            <p className="mt-2 text-sm text-slate-600">{this.state.message}</p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="mt-5 rounded-xl bg-sky-600 px-4 py-2 text-sm font-medium text-white hover:bg-sky-700"
+            >
+              Reload KindBean
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export default function App() {
   return (
-    <AppSessionProvider>
-      <KindBeanRouter />
-    </AppSessionProvider>
+    <AppErrorBoundary>
+      <AppSessionProvider>
+        <KindBeanRouter />
+      </AppSessionProvider>
+    </AppErrorBoundary>
   );
 }
