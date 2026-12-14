@@ -19,6 +19,7 @@ import {
   GeminiProviderError,
   type CloudConsentDecision,
   type GeminiErrorCode,
+  type GeminiFeatureId,
   type GeminiState,
 } from "./providers/GeminiProvider";
 import {
@@ -155,9 +156,12 @@ export interface UnifiedStoryOutput {
 
 async function emitTelemetry(payload: {
   category: string;
+  feature?: string;
   provider: string;
   latencyMs?: number;
   success?: boolean;
+  fallbackUsed?: boolean;
+  errorCategory?: string;
   errorMessage?: string;
 }) {
   try {
@@ -204,7 +208,11 @@ export class KindBeanAIRouter {
       window.addEventListener("online", () => this.notify());
       window.addEventListener("offline", () => this.notify());
     }
-    await Promise.all([this.webllm.checkHardwareAndCache(), this.gemini.initialize()]);
+    await Promise.all([
+      this.webllm.checkHardwareAndCache(),
+      this.transformers.checkBrowserCache(),
+      this.gemini.initialize(),
+    ]);
     this.notify();
   }
 
@@ -503,6 +511,7 @@ export class KindBeanAIRouter {
   }
 
   private async runGeminiJson<T>(
+    feature: GeminiFeatureId,
     systemInstruction: string,
     prompt: string,
     t0: number
@@ -513,19 +522,22 @@ export class KindBeanAIRouter {
     }
     try {
       const res = await this.gemini.generate({
+        feature,
         systemInstruction,
         messages: [{ role: "user", content: prompt }],
         jsonMode: true,
       });
       const parsed = KindSafetyEngine.extractJson<T>(res.text);
-      void emitTelemetry({
-        category: "ai_request",
-        provider: "gemini",
-        latencyMs: performance.now() - t0,
-        success: Boolean(parsed),
-      });
       this.notify();
       if (!parsed) {
+        void emitTelemetry({
+          category: "ai_failure",
+          feature,
+          provider: "gemini",
+          latencyMs: performance.now() - t0,
+          success: false,
+          errorCategory: "unexpected_response",
+        });
         return {
           parsed: null,
           failureMessage: "Gemini returned an unexpected format; switched to backup.",
@@ -539,13 +551,6 @@ export class KindBeanAIRouter {
           : err instanceof Error
           ? err.message
           : "Gemini API is unavailable.";
-      void emitTelemetry({
-        category: "ai_failure",
-        provider: "gemini",
-        latencyMs: performance.now() - t0,
-        success: false,
-        errorMessage: msg,
-      });
       this.notify();
       return { parsed: null, failureMessage: msg };
     }
@@ -561,6 +566,7 @@ export class KindBeanAIRouter {
       if (res) {
         void emitTelemetry({
           category: "ai_request",
+          feature: "classification",
           provider: "transformers",
           latencyMs: performance.now() - t0,
           success: true,
@@ -577,10 +583,24 @@ export class KindBeanAIRouter {
     message: string,
     contextText = ""
   ): Promise<UnifiedKindScanOutput> {
+    if (!message.trim()) {
+      return {
+        category: "Input Needed",
+        explanation: "Please enter a short message to analyse.",
+        uncertainty: "No message text was provided.",
+        suggestedResponse: "Type or paste a message first.",
+        learningTakeaway: "KindScan examines tone when text is provided.",
+        providerKey: "basic",
+        modeUsed: "Input Validation",
+        isBasicFallback: true,
+      };
+    }
+
     const safety = KindSafetyEngine.evaluateInput(message);
     if (!safety.allowedToGenerate) {
       void emitTelemetry({
         category: safety.flagCategory ?? "potentially_harmful_flag",
+        feature: "kindscan",
         provider: "safety-engine",
         success: true,
       });
@@ -623,7 +643,7 @@ export class KindBeanAIRouter {
         uncertainty?: string;
         suggestedResponse?: string;
         learningTakeaway?: string;
-      }>(KINDSCAN_SYSTEM_PROMPT, prompt, t0);
+      }>("kindscan", KINDSCAN_SYSTEM_PROMPT, prompt, t0);
 
       if (parsed?.category && parsed?.explanation) {
         this.lastRouterNotice = null;
@@ -761,7 +781,7 @@ export class KindBeanAIRouter {
         uncertainty?: string;
         suggestedResponse?: string;
         learningTakeaway?: string;
-      }>(KINDSCAN_SYSTEM_PROMPT, prompt, t0);
+      }>("kindscan", KINDSCAN_SYSTEM_PROMPT, prompt, t0);
       if (parsed?.category && parsed?.explanation) {
         return {
           category: parsed.category,
@@ -789,6 +809,15 @@ export class KindBeanAIRouter {
     const notice = this.buildFallbackExplanation(geminiReason, chosen, false);
     this.lastRouterNotice = notice ?? null;
     this.notify();
+
+    void emitTelemetry({
+      category: "ai_request",
+      feature: "kindscan",
+      provider: chosen,
+      latencyMs: performance.now() - t0,
+      success: true,
+      fallbackUsed: Boolean(geminiReason),
+    });
 
     return {
       category: zeroShotHint?.includes("insult")
@@ -857,7 +886,7 @@ export class KindBeanAIRouter {
         explanation?: string;
         correctedSentence?: string | null;
         tip?: string;
-      }>(VERIFY_AND_EARN_SYSTEM_PROMPT, prompt, t0);
+      }>("verify_and_earn", VERIFY_AND_EARN_SYSTEM_PROMPT, prompt, t0);
 
       if (typeof parsed?.isPositive === "boolean" && parsed?.explanation) {
         const finalPositive = baselineNoAi.triggeredTerms.length > 0 ? false : parsed.isPositive;
@@ -984,6 +1013,15 @@ export class KindBeanAIRouter {
     this.lastRouterNotice = notice ?? null;
     this.notify();
 
+    void emitTelemetry({
+      category: "ai_request",
+      feature: "verify_and_earn",
+      provider: chosen,
+      latencyMs: performance.now() - t0,
+      success: true,
+      fallbackUsed: Boolean(geminiReason),
+    });
+
     return {
       isPositive: baseline.isPositive,
       toneLabel: baseline.toneLabel,
@@ -999,6 +1037,19 @@ export class KindBeanAIRouter {
   }
 
   async rewriteMessage(draft: string): Promise<UnifiedRewriteOutput> {
+    if (!draft.trim()) {
+      return {
+        originalText: draft,
+        friendly: "Please type a short draft first.",
+        respectful: "Type or paste a draft message before running Kindness Lab.",
+        professional: "No draft message was entered yet.",
+        explanation: "Kindness Lab needs a message draft to rewrite.",
+        providerKey: "basic",
+        modeUsed: "Input Validation",
+        isBasicFallback: true,
+      };
+    }
+
     const safety = KindSafetyEngine.evaluateInput(draft);
     if (!safety.allowedToGenerate) {
       return {
@@ -1025,7 +1076,7 @@ export class KindBeanAIRouter {
         respectful?: string;
         professional?: string;
         explanation?: string;
-      }>(KINDNESS_LAB_SYSTEM_PROMPT, prompt, t0);
+      }>("kindness_lab", KINDNESS_LAB_SYSTEM_PROMPT, prompt, t0);
 
       if (parsed?.friendly && parsed?.respectful && parsed?.professional) {
         this.lastRouterNotice = null;
@@ -1104,7 +1155,7 @@ export class KindBeanAIRouter {
         respectful?: string;
         professional?: string;
         explanation?: string;
-      }>(KINDNESS_LAB_SYSTEM_PROMPT, prompt, t0);
+      }>("kindness_lab", KINDNESS_LAB_SYSTEM_PROMPT, prompt, t0);
       if (parsed?.friendly && parsed?.respectful && parsed?.professional) {
         return {
           originalText: draft,
@@ -1131,6 +1182,15 @@ export class KindBeanAIRouter {
         : this.buildFallbackExplanation(geminiReason, "basic", true);
     this.lastRouterNotice = notice ?? null;
     this.notify();
+
+    void emitTelemetry({
+      category: "ai_request",
+      feature: "kindness_lab",
+      provider: "basic",
+      latencyMs: performance.now() - t0,
+      success: true,
+      fallbackUsed: Boolean(geminiReason),
+    });
 
     return {
       originalText: basic.originalText,
@@ -1160,10 +1220,23 @@ export class KindBeanAIRouter {
     adultSupportBanner?: { heading: string; message: string; resources: string[] };
   }> {
     const latest = [...options.messages].reverse().find((m) => m.role === "user")?.content ?? "";
+    const feature: GeminiFeatureId = options.secretMode ? "secret_friends" : "empathybot";
+
+    if (!latest.trim()) {
+      return {
+        text: "Please enter a short message so EmpathyBot can respond thoughtfully.",
+        providerKey: "basic",
+        modeUsed: "Input Validation",
+        isBasicFallback: true,
+        stoppedEarly: false,
+      };
+    }
+
     const safety = KindSafetyEngine.evaluateInput(latest);
     if (!safety.allowedToGenerate) {
       void emitTelemetry({
         category: safety.flagCategory ?? "potentially_harmful_flag",
+        feature,
         provider: "safety-engine",
         success: true,
       });
@@ -1198,15 +1271,10 @@ export class KindBeanAIRouter {
       if (this.gemini.isReady()) {
         try {
           const res = await this.gemini.generate({
+            feature,
             systemInstruction: sysPrompt,
             messages: options.messages,
             onToken: options.onToken,
-          });
-          void emitTelemetry({
-            category: "ai_request",
-            provider: "gemini",
-            latencyMs: performance.now() - t0,
-            success: true,
           });
           this.lastRouterNotice = null;
           this.notify();
@@ -1225,12 +1293,6 @@ export class KindBeanAIRouter {
               : err instanceof Error
               ? err.message
               : "Gemini API is unavailable.";
-          void emitTelemetry({
-            category: "ai_failure",
-            provider: "gemini",
-            success: false,
-            errorMessage: geminiReason,
-          });
           this.notify();
         }
       } else {
@@ -1279,6 +1341,7 @@ export class KindBeanAIRouter {
       if (this.gemini.isReady()) {
         try {
           const res = await this.gemini.generate({
+            feature,
             systemInstruction: sysPrompt,
             messages: options.messages,
             onToken: options.onToken,
@@ -1310,6 +1373,15 @@ export class KindBeanAIRouter {
     this.lastRouterNotice = notice ?? null;
     this.notify();
 
+    void emitTelemetry({
+      category: "ai_request",
+      feature,
+      provider: "basic",
+      latencyMs: performance.now() - t0,
+      success: true,
+      fallbackUsed: Boolean(geminiReason),
+    });
+
     return {
       text: basicText,
       providerKey: "basic",
@@ -1321,6 +1393,19 @@ export class KindBeanAIRouter {
   }
 
   async analyseClaim(claim: string): Promise<UnifiedTruthCheckOutput> {
+    if (!claim.trim()) {
+      return {
+        claimCategory: "Input Needed",
+        availableEvidence: "No statement was entered.",
+        missingEvidence: ["Enter a statement or rumor to evaluate."],
+        uncertainty: "Cannot evaluate an empty claim.",
+        explanation: "Type or paste a claim first so TruthCheck can examine what proof is missing.",
+        providerKey: "basic",
+        modeUsed: "Input Validation",
+        isBasicFallback: true,
+      };
+    }
+
     const safety = KindSafetyEngine.evaluateInput(claim);
     if (!safety.allowedToGenerate) {
       return {
@@ -1352,7 +1437,7 @@ export class KindBeanAIRouter {
         missingEvidence?: string[];
         uncertainty?: string;
         explanation?: string;
-      }>(TRUTHCHECK_SYSTEM_PROMPT, prompt, t0);
+      }>("truthcheck", TRUTHCHECK_SYSTEM_PROMPT, prompt, t0);
 
       if (parsed?.claimCategory && parsed?.explanation) {
         this.lastRouterNotice = null;
@@ -1411,9 +1496,11 @@ export class KindBeanAIRouter {
 
         void emitTelemetry({
           category: "ai_request",
+          feature: "truthcheck",
           provider: "webllm",
           latencyMs: performance.now() - t0,
           success: Boolean(parsed),
+          fallbackUsed: Boolean(geminiReason),
         });
 
         if (parsed?.claimCategory && parsed?.explanation) {
@@ -1440,8 +1527,10 @@ export class KindBeanAIRouter {
       } catch (err) {
         void emitTelemetry({
           category: "ai_failure",
+          feature: "truthcheck",
           provider: "webllm",
           success: false,
+          errorCategory: "inference_error",
           errorMessage: err instanceof Error ? err.message : "TruthCheck WebLLM failed",
         });
       }
@@ -1453,6 +1542,15 @@ export class KindBeanAIRouter {
     const notice = this.buildFallbackExplanation(geminiReason, chosen, false);
     this.lastRouterNotice = notice ?? null;
     this.notify();
+
+    void emitTelemetry({
+      category: "ai_request",
+      feature: "truthcheck",
+      provider: chosen,
+      latencyMs: performance.now() - t0,
+      success: true,
+      fallbackUsed: Boolean(geminiReason),
+    });
 
     return {
       claimCategory: claimHint ? `Classified: ${claimHint}` : "Unverified Claim",
@@ -1478,14 +1576,9 @@ export class KindBeanAIRouter {
       if (this.gemini.isReady()) {
         try {
           const res = await this.gemini.generate({
+            feature: "kind_stories",
             systemInstruction: STORY_GENERATOR_SYSTEM_PROMPT,
             messages: [{ role: "user", content: storyPrompt }],
-          });
-          void emitTelemetry({
-            category: "ai_request",
-            provider: "gemini",
-            latencyMs: performance.now() - t0,
-            success: true,
           });
           this.lastRouterNotice = null;
           this.notify();
@@ -1520,6 +1613,14 @@ export class KindBeanAIRouter {
         const notice = this.buildFallbackExplanation(geminiReason, "webllm", true);
         this.lastRouterNotice = notice ?? null;
         this.notify();
+        void emitTelemetry({
+          category: "ai_request",
+          feature: "kind_stories",
+          provider: "webllm",
+          latencyMs: performance.now() - t0,
+          success: true,
+          fallbackUsed: Boolean(geminiReason),
+        });
         return {
           title: `KindBean Story: ${topic}`,
           body: checked.text,
@@ -1538,6 +1639,14 @@ export class KindBeanAIRouter {
     const notice = this.buildFallbackExplanation(geminiReason, "basic", true);
     this.lastRouterNotice = notice ?? null;
     this.notify();
+    void emitTelemetry({
+      category: "ai_request",
+      feature: "kind_stories",
+      provider: "basic",
+      latencyMs: performance.now() - t0,
+      success: true,
+      fallbackUsed: Boolean(geminiReason),
+    });
     return {
       title: `The Group Chat Pause (${topic})`,
       body: "Maya noticed a screenshot of a classmate's messy art sketch being laughed at in an after-school chat. Her thumb hovered over a laughing emoji just to fit in, then she paused and remembered how embarrassed she felt last semester when someone teased her science presentation.\n\nInstead of piling on, Maya sent a quick private message to her classmate saying she loved the creative idea behind the sketch, and politely steered the group chat back to tomorrow's homework checklist. Two other classmates followed her lead and dropped the joke.\n\nBy choosing a quiet act of courage online, Maya didn't start an argument—she changed the mood of the whole room in thirty seconds.",

@@ -30,7 +30,24 @@ export function AIControlCentrePage() {
     void kindBeanAIRouter.refreshWebLLMHardware(true);
   }, []);
 
-  const statusBadgeColor = (code: string) => {
+  const lifecycleBadgeColor = (state: string) => {
+    switch (state) {
+      case "Ready":
+        return "text-emerald-700 bg-emerald-50 border-emerald-200";
+      case "Downloading":
+      case "Loading":
+        return "text-sky-700 bg-sky-50 border-sky-200";
+      case "Failed":
+        return "text-rose-700 bg-rose-50 border-rose-200";
+      case "Unavailable":
+      case "Not installed":
+        return "text-amber-800 bg-amber-50 border-amber-200";
+      default:
+        return "text-slate-700 bg-slate-100 border-slate-200";
+    }
+  };
+
+  const overallBadgeColor = (code: string) => {
     switch (code) {
       case "READY":
         return "text-emerald-700 bg-emerald-50 border-emerald-200";
@@ -97,7 +114,7 @@ export function AIControlCentrePage() {
               )}
             </span>
             <span
-              className={`rounded-xl border px-3 py-1.5 font-mono text-xs font-semibold ${statusBadgeColor(
+              className={`rounded-xl border px-3 py-1.5 font-mono text-xs font-semibold ${overallBadgeColor(
                 aiStatus.overallStatus
               )}`}
             >
@@ -192,18 +209,62 @@ export function AIControlCentrePage() {
                 1. Google Gemini API — Primary AI
               </h2>
               <p className="text-xs text-slate-500">
-                Runs via KindBean&apos;s server ({aiStatus.gemini.modelName}). Server key stays
-                hidden on the backend—never stored in browser code.
+                Runs via Central KindBean AI Service ({aiStatus.gemini.modelName}). Server API key
+                stays hidden on the backend—never exposed to browser code.
               </p>
             </div>
           </div>
           <span
-            className={`rounded-xl border px-3 py-1 font-mono text-xs font-semibold ${statusBadgeColor(
-              aiStatus.gemini.status
+            className={`rounded-xl border px-3 py-1 font-mono text-xs font-semibold ${lifecycleBadgeColor(
+              aiStatus.gemini.lifecycleState
             )}`}
           >
-            {aiStatus.gemini.status}
+            {aiStatus.gemini.lifecycleState}
           </span>
+        </div>
+
+        <div className="mt-4 grid grid-cols-1 gap-3 text-xs sm:grid-cols-3">
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+            <div className="text-slate-500">Server Connection</div>
+            <div
+              className={`mt-1 font-semibold ${
+                aiStatus.gemini.serverConnected ? "text-emerald-700" : "text-rose-700"
+              }`}
+            >
+              {aiStatus.gemini.serverConnected ? "Connected" : "Unreachable"}
+            </div>
+          </div>
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+            <div className="text-slate-500">API Availability</div>
+            <div
+              className={`mt-1 font-semibold ${
+                aiStatus.gemini.apiAvailable ? "text-emerald-700" : "text-amber-800"
+              }`}
+            >
+              {aiStatus.gemini.apiAvailable
+                ? "Available"
+                : !aiStatus.gemini.serverConfigured
+                ? "Not Configured"
+                : aiStatus.gemini.cooldownRemainingSec > 0
+                ? `Cooldown (${aiStatus.gemini.cooldownRemainingSec}s)`
+                : "Unavailable"}
+            </div>
+          </div>
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+            <div className="text-slate-500">Error Status</div>
+            <div
+              className={`mt-1 font-semibold ${
+                aiStatus.gemini.lastErrorCategory &&
+                aiStatus.gemini.lastErrorCategory !== "consent_required"
+                  ? "text-rose-700"
+                  : "text-slate-700"
+              }`}
+            >
+              {aiStatus.gemini.lastErrorCategory
+                ? aiStatus.gemini.lastErrorCategory.replaceAll("_", " ")
+                : "No active errors"}
+            </div>
+          </div>
         </div>
 
         <div className="mt-4 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-700">
@@ -273,11 +334,11 @@ export function AIControlCentrePage() {
             </div>
           </div>
           <span
-            className={`rounded-xl border px-3 py-1 font-mono text-xs font-semibold ${statusBadgeColor(
-              aiStatus.transformers.status
+            className={`rounded-xl border px-3 py-1 font-mono text-xs font-semibold ${lifecycleBadgeColor(
+              aiStatus.transformers.lifecycleState
             )}`}
           >
-            {aiStatus.transformers.status}
+            {aiStatus.transformers.lifecycleState}
           </span>
         </div>
 
@@ -293,7 +354,9 @@ export function AIControlCentrePage() {
           <div className="mt-1">
             <strong>Browser Cache:</strong>{" "}
             {aiStatus.transformers.cacheSupported
-              ? "Supported — downloaded weights are cached locally so repeat visits don't re-download."
+              ? aiStatus.transformers.cachedInBrowser
+                ? "Cached locally — ready to reload from browser cache without full re-download."
+                : "Supported — downloaded weights are cached locally so repeat visits don't re-download."
               : "Unavailable in this browser session."}
           </div>
         </div>
@@ -329,12 +392,15 @@ export function AIControlCentrePage() {
           ) : (
             <button
               type="button"
+              disabled={aiStatus.transformers.lifecycleState === "Not installed"}
               onClick={() => void kindBeanAIRouter.loadTransformers()}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:bg-slate-300"
             >
               <Download className="h-3.5 w-3.5" />
               {aiStatus.transformers.status === "READY"
-                ? "Transformers.js Loaded"
+                ? "Transformers.js Ready"
+                : aiStatus.transformers.cachedInBrowser
+                ? `Load Cached Models (~${totalTransformersMB} MB)`
                 : `Download & Load (~${totalTransformersMB} MB)`}
             </button>
           )}
@@ -366,11 +432,11 @@ export function AIControlCentrePage() {
             </div>
           </div>
           <span
-            className={`rounded-xl border px-3 py-1 font-mono text-xs font-semibold ${statusBadgeColor(
-              aiStatus.webllm.status
+            className={`rounded-xl border px-3 py-1 font-mono text-xs font-semibold ${lifecycleBadgeColor(
+              aiStatus.webllm.lifecycleState
             )}`}
           >
-            {aiStatus.webllm.status}
+            {aiStatus.webllm.lifecycleState}
           </span>
         </div>
 
@@ -463,7 +529,7 @@ export function AIControlCentrePage() {
             >
               <Download className="h-3.5 w-3.5" />
               {aiStatus.webllm.status === "READY"
-                ? "WebLLM Loaded"
+                ? "WebLLM Ready"
                 : aiStatus.webllm.cachedModels[aiStatus.webllm.selectedModel.id]
                 ? `Initialise Cached Model (${aiStatus.webllm.selectedModel.displayName})`
                 : `Download & Initialise (~${aiStatus.webllm.selectedModel.estimatedDownloadMB} MB)`}

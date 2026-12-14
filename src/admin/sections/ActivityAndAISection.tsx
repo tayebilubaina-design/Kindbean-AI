@@ -117,23 +117,49 @@ interface ProviderMetricRow {
   provider: string;
   requests: number;
   failures: number;
+  fallbacks: number;
   avg_latency_ms: number;
 }
 
+interface FeatureMetricRow {
+  feature: string;
+  requests: number;
+  failures: number;
+  fallbacks: number;
+  avg_latency_ms: number;
+}
+
+interface ErrorCategoryRow {
+  error_category: string;
+  count: number;
+}
+
+interface AIPerformancePayload {
+  byProvider: ProviderMetricRow[];
+  byFeature: FeatureMetricRow[];
+  byErrorCategory: ErrorCategoryRow[];
+  totals: {
+    totalRequests: number;
+    totalFailures: number;
+    totalFallbacks: number;
+    fallbackRatePct: number;
+  };
+  geminiConfigured: boolean;
+  geminiModel: string;
+  geminiStatus?: {
+    available: boolean;
+    cooldownRemainingSec: number;
+    cooldownReason: string | null;
+    lastErrorCategory: string | null;
+  };
+}
+
 export function AIPerformanceSection() {
-  const [metrics, setMetrics] = useState<{
-    byProvider: ProviderMetricRow[];
-    geminiConfigured: boolean;
-    geminiModel: string;
-  } | null>(null);
+  const [metrics, setMetrics] = useState<AIPerformancePayload | null>(null);
   const liveStatus = kindAIController.getStatus();
 
   useEffect(() => {
-    apiRequest<{
-      byProvider: ProviderMetricRow[];
-      geminiConfigured: boolean;
-      geminiModel: string;
-    }>("/api/admin/ai-performance")
+    apiRequest<AIPerformancePayload>("/api/admin/ai-performance")
       .then(setMetrics)
       .catch(() => {});
   }, []);
@@ -142,45 +168,72 @@ export function AIPerformanceSection() {
     <div className="space-y-6">
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-          <div className="text-xs text-slate-500">Active Browser Mode</div>
+          <div className="text-xs text-slate-500">Active Browser Route</div>
           <div className="mt-1 font-display text-base font-bold text-slate-900">
             {liveStatus.activeModeLabel}
           </div>
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-          <div className="text-xs text-slate-500">WebLLM Status</div>
-          <div className="mt-1 font-mono text-base font-bold text-slate-900">
-            {liveStatus.webllm.status}
+          <div className="mt-0.5 text-[11px] text-slate-500">
+            WebLLM: {liveStatus.webllm.lifecycleState} · Transformers:{" "}
+            {liveStatus.transformers.lifecycleState}
           </div>
         </div>
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-          <div className="text-xs text-slate-500">Transformers.js Status</div>
-          <div className="mt-1 font-mono text-base font-bold text-slate-900">
-            {liveStatus.transformers.status}
+          <div className="text-xs text-slate-500">Total AI Requests</div>
+          <div className="mt-1 font-mono text-xl font-bold text-slate-900 tabular-nums">
+            {metrics?.totals.totalRequests ?? 0}
+          </div>
+          <div className="mt-0.5 text-[11px] text-slate-500">
+            Privacy-safe counts only (no user text stored)
           </div>
         </div>
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-          <div className="text-xs text-slate-500">Server API Status</div>
-          <div className="mt-1 font-mono text-base font-bold text-slate-900">
-            {metrics?.geminiConfigured ? `Configured (${metrics.geminiModel})` : "Disabled"}
+          <div className="text-xs text-slate-500">Fallback Usage</div>
+          <div className="mt-1 font-mono text-xl font-bold text-amber-800 tabular-nums">
+            {metrics?.totals.totalFallbacks ?? 0}{" "}
+            <span className="text-xs font-medium text-slate-500">
+              ({metrics?.totals.fallbackRatePct ?? 0}%)
+            </span>
+          </div>
+          <div className="mt-0.5 text-[11px] text-slate-500">
+            Automatic switches to backup or Helper
+          </div>
+        </div>
+        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
+          <div className="text-xs text-slate-500">Server Gemini Status</div>
+          <div className="mt-1 font-mono text-sm font-bold text-slate-900">
+            {metrics?.geminiConfigured
+              ? metrics.geminiStatus?.cooldownRemainingSec
+                ? `Cooldown (${metrics.geminiStatus.cooldownRemainingSec}s)`
+                : `Ready (${metrics.geminiModel})`
+              : "Not Configured"}
+          </div>
+          <div className="mt-0.5 text-[11px] text-slate-500">
+            {metrics?.geminiStatus?.lastErrorCategory
+              ? `Last error: ${metrics.geminiStatus.lastErrorCategory.replaceAll("_", " ")}`
+              : "No active server errors"}
           </div>
         </div>
       </div>
 
+      {/* Provider Table */}
       <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-xs">
+        <div className="border-b border-slate-100 px-4 py-3 text-xs font-semibold text-slate-700">
+          By AI Provider
+        </div>
         <table className="w-full border-collapse text-left text-xs">
           <thead>
             <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
               <th className="px-4 py-3 font-semibold">Provider</th>
               <th className="px-4 py-3 font-semibold">Requests</th>
               <th className="px-4 py-3 font-semibold">Failures</th>
+              <th className="px-4 py-3 font-semibold">Fallbacks</th>
               <th className="px-4 py-3 font-semibold">Avg Latency</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 tabular-nums">
             {!metrics || metrics.byProvider.length === 0 ? (
               <tr>
-                <td colSpan={4} className="px-4 py-6 text-center text-slate-500">
+                <td colSpan={5} className="px-4 py-6 text-center text-slate-500">
                   No AI provider metrics logged yet.
                 </td>
               </tr>
@@ -192,12 +245,86 @@ export function AIPerformanceSection() {
                   </td>
                   <td className="px-4 py-3 font-mono text-slate-700">{row.requests}</td>
                   <td className="px-4 py-3 font-mono text-rose-700">{row.failures}</td>
+                  <td className="px-4 py-3 font-mono text-amber-800">{row.fallbacks}</td>
                   <td className="px-4 py-3 font-mono text-slate-700">{row.avg_latency_ms} ms</td>
                 </tr>
               ))
             )}
           </tbody>
         </table>
+      </div>
+
+      {/* Feature & Error Category Breakdown */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-xs">
+          <div className="border-b border-slate-100 px-4 py-3 text-xs font-semibold text-slate-700">
+            By KindBean Feature
+          </div>
+          <table className="w-full border-collapse text-left text-xs">
+            <thead>
+              <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                <th className="px-4 py-2.5 font-semibold">Feature</th>
+                <th className="px-4 py-2.5 font-semibold">Requests</th>
+                <th className="px-4 py-2.5 font-semibold">Fallbacks</th>
+                <th className="px-4 py-2.5 font-semibold">Avg Latency</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 tabular-nums">
+              {!metrics || metrics.byFeature.length === 0 ? (
+                <tr>
+                  <td colSpan={4} className="px-4 py-5 text-center text-slate-500">
+                    No feature metrics recorded yet.
+                  </td>
+                </tr>
+              ) : (
+                metrics.byFeature.map((row) => (
+                  <tr key={row.feature}>
+                    <td className="px-4 py-2.5 font-mono font-semibold text-slate-900">
+                      {row.feature}
+                    </td>
+                    <td className="px-4 py-2.5 font-mono text-slate-700">{row.requests}</td>
+                    <td className="px-4 py-2.5 font-mono text-amber-800">{row.fallbacks}</td>
+                    <td className="px-4 py-2.5 font-mono text-slate-700">
+                      {row.avg_latency_ms} ms
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-xs">
+          <div className="border-b border-slate-100 px-4 py-3 text-xs font-semibold text-slate-700">
+            Recorded Error Categories
+          </div>
+          <table className="w-full border-collapse text-left text-xs">
+            <thead>
+              <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                <th className="px-4 py-2.5 font-semibold">Error Category</th>
+                <th className="px-4 py-2.5 font-semibold">Occurrences</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 tabular-nums">
+              {!metrics || metrics.byErrorCategory.length === 0 ? (
+                <tr>
+                  <td colSpan={2} className="px-4 py-5 text-center text-slate-500">
+                    No error categories recorded.
+                  </td>
+                </tr>
+              ) : (
+                metrics.byErrorCategory.map((row) => (
+                  <tr key={row.error_category}>
+                    <td className="px-4 py-2.5 font-mono font-semibold text-rose-700">
+                      {row.error_category}
+                    </td>
+                    <td className="px-4 py-2.5 font-mono text-slate-700">{row.count}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   );

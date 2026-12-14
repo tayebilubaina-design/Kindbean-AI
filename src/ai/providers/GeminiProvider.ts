@@ -1,14 +1,29 @@
-import type { AIProviderStatusCode } from "./TransformersProvider";
+import type { AIProviderStatusCode, ModelLifecycleState } from "./TransformersProvider";
+
+export type GeminiFeatureId =
+  | "verify_and_earn"
+  | "kindscan"
+  | "kindness_lab"
+  | "truthcheck"
+  | "empathybot"
+  | "secret_friends"
+  | "kind_stories"
+  | "custom";
 
 export type GeminiErrorCode =
   | "QUOTA_EXCEEDED"
   | "RATE_LIMITED"
   | "INVALID_KEY"
   | "MODEL_NOT_FOUND"
+  | "NETWORK_ERROR"
+  | "SERVER_ERROR"
   | "SERVICE_UNAVAILABLE"
   | "NETWORK_OFFLINE"
   | "NOT_CONFIGURED"
-  | "CONSENT_REQUIRED";
+  | "CONSENT_REQUIRED"
+  | "BAD_REQUEST"
+  | "UNEXPECTED_RESPONSE"
+  | "SAFETY_BLOCKED";
 
 export type CloudConsentDecision = "unset" | "granted" | "declined";
 
@@ -16,25 +31,36 @@ const CONSENT_STORAGE_KEY = "kindbean_cloud_ai_consent";
 
 export class GeminiProviderError extends Error {
   readonly code: GeminiErrorCode;
+  readonly errorCategory: string;
   readonly retryAfterSec: number;
 
-  constructor(code: GeminiErrorCode, message: string, retryAfterSec = 0) {
+  constructor(
+    code: GeminiErrorCode,
+    message: string,
+    retryAfterSec = 0,
+    errorCategory?: string
+  ) {
     super(message);
     this.name = "GeminiProviderError";
     this.code = code;
     this.retryAfterSec = retryAfterSec;
+    this.errorCategory = errorCategory ?? code.toLowerCase();
   }
 }
 
 export interface GeminiState {
   status: AIProviderStatusCode;
+  lifecycleState: ModelLifecycleState;
   enabled: boolean;
   consentDecision: CloudConsentDecision;
+  serverConnected: boolean;
   serverConfigured: boolean;
+  apiAvailable: boolean;
   modelName: string;
   cooldownUntil: number;
   cooldownRemainingSec: number;
   lastErrorCode: GeminiErrorCode | null;
+  lastErrorCategory: string | null;
   lastErrorMessage: string | null;
   detail: string;
 }
@@ -64,23 +90,34 @@ function saveStoredConsent(decision: CloudConsentDecision): void {
 }
 
 export class GeminiProvider {
+  private serverConnected = false;
   private serverConfigured = false;
   private consentDecision: CloudConsentDecision = readStoredConsent();
   private abortController: AbortController | null = null;
   private modelName = "gemini-4-hydrogen";
   private cooldownUntil = 0;
   private lastErrorCode: GeminiErrorCode | null = null;
+  private lastErrorCategory: string | null = null;
   private lastErrorMessage: string | null = null;
 
   async initialize(): Promise<boolean> {
     try {
       const res = await fetch("/api/health");
+      if (!res.ok) {
+        this.serverConnected = false;
+        this.serverConfigured = false;
+        return false;
+      }
       const data = (await res.json()) as {
+        geminiServerConnected?: boolean;
         geminiAvailable?: boolean;
         geminiModel?: string;
         geminiCooldownRemainingSec?: number;
         geminiCooldownReason?: "QUOTA_EXCEEDED" | "RATE_LIMITED" | null;
+        geminiLastErrorCategory?: string | null;
+        geminiLastErrorMessage?: string | null;
       };
+      this.serverConnected = data.geminiServerConnected ?? true;
       this.serverConfigured = Boolean(data.geminiAvailable);
       if (data.geminiModel) {
         this.modelName = data.geminiModel;
@@ -88,14 +125,24 @@ export class GeminiProvider {
       if (typeof data.geminiCooldownRemainingSec === "number" && data.geminiCooldownRemainingSec > 0) {
         this.cooldownUntil = Date.now() + data.geminiCooldownRemainingSec * 1000;
         this.lastErrorCode = data.geminiCooldownReason ?? "QUOTA_EXCEEDED";
+        this.lastErrorCategory =
+          data.geminiLastErrorCategory ??
+          (this.lastErrorCode === "RATE_LIMITED" ? "rate_limited" : "quota_exceeded");
         this.lastErrorMessage =
-          this.lastErrorCode === "RATE_LIMITED"
+          data.geminiLastErrorMessage ??
+          (this.lastErrorCode === "RATE_LIMITED"
             ? "Gemini rate limit pause is active. KindBean is using backup AI."
-            : "Gemini quota exceeded. KindBean paused Gemini calls to avoid repeated errors.";
+            : "Gemini quota exceeded. KindBean paused Gemini calls to avoid repeated errors.");
+      } else if (data.geminiLastErrorCategory && this.serverConfigured && data.geminiLastErrorMessage) {
+        this.lastErrorCategory = data.geminiLastErrorCategory;
+        this.lastErrorMessage = data.geminiLastErrorMessage;
       }
       return this.serverConfigured;
     } catch {
+      this.serverConnected = false;
       this.serverConfigured = false;
+      this.lastErrorCategory = "network_error";
+      this.lastErrorMessage = "Cannot reach KindBean backend server.";
       return false;
     }
   }
@@ -105,6 +152,7 @@ export class GeminiProvider {
     saveStoredConsent(decision);
     if (decision === "granted" && this.lastErrorCode === "CONSENT_REQUIRED") {
       this.lastErrorCode = null;
+      this.lastErrorCategory = null;
       this.lastErrorMessage = null;
     }
   }
@@ -125,6 +173,7 @@ export class GeminiProvider {
       ) {
         this.cooldownUntil = 0;
         this.lastErrorCode = null;
+        this.lastErrorCategory = null;
         this.lastErrorMessage = null;
       }
       return false;
@@ -135,6 +184,7 @@ export class GeminiProvider {
   async resetCooldown(): Promise<boolean> {
     this.cooldownUntil = 0;
     this.lastErrorCode = null;
+    this.lastErrorCategory = null;
     this.lastErrorMessage = null;
     try {
       await fetch("/api/gemini/reset-cooldown", { method: "POST" });
@@ -149,7 +199,7 @@ export class GeminiProvider {
   }
 
   isReady(): boolean {
-    if (!this.serverConfigured) return false;
+    if (!this.serverConnected || !this.serverConfigured) return false;
     if (this.consentDecision !== "granted") return false;
     if (typeof navigator !== "undefined" && navigator.onLine === false) return false;
     if (this.isInCooldown()) return false;
@@ -164,39 +214,61 @@ export class GeminiProvider {
     const isOffline = typeof navigator !== "undefined" && navigator.onLine === false;
 
     let status: AIProviderStatusCode = "BASIC MODE";
+    let lifecycleState: ModelLifecycleState = "Unavailable";
     let detail = "";
 
-    if (!this.serverConfigured) {
+    if (!this.serverConnected) {
       status = "UNAVAILABLE";
+      lifecycleState = "Unavailable";
+      detail = "Server connection unavailable — using local AI or Built-in Helper.";
+    } else if (!this.serverConfigured) {
+      status = "UNAVAILABLE";
+      lifecycleState = "Not installed";
       detail = "Server GEMINI_API_KEY is not configured — using local AI or built-in helper.";
     } else if (this.consentDecision === "declined") {
       status = "BASIC MODE";
+      lifecycleState = "Unavailable";
       detail = "Paused by your privacy choice — keeping text local or in Built-in Helper.";
     } else if (this.consentDecision === "unset") {
       status = "BASIC MODE";
+      lifecycleState = "Unavailable";
       detail = "Available as Primary AI once you allow sending tool text to Gemini on the server.";
     } else if (isOffline) {
       status = "UNAVAILABLE";
+      lifecycleState = "Unavailable";
       detail = "Internet connection lost — switched automatically to local backup AI.";
     } else if (inCooldown || this.lastErrorCode) {
       status = "ERROR";
+      lifecycleState = "Failed";
       detail =
         this.lastErrorMessage ??
         "Gemini temporarily paused after an error — using backup AI.";
     } else {
       status = "READY";
-      detail = `Primary AI ready via secure server proxy (${this.modelName}).`;
+      lifecycleState = "Ready";
+      detail = `Primary AI ready via Central KindBean AI Service (${this.modelName}).`;
     }
+
+    const apiAvailable =
+      this.serverConnected &&
+      this.serverConfigured &&
+      !isOffline &&
+      !inCooldown &&
+      this.lastErrorCode !== "INVALID_KEY";
 
     return {
       status,
+      lifecycleState,
       enabled: this.consentDecision === "granted" && this.serverConfigured,
       consentDecision: this.consentDecision,
+      serverConnected: this.serverConnected,
       serverConfigured: this.serverConfigured,
+      apiAvailable,
       modelName: this.modelName,
       cooldownUntil: this.cooldownUntil,
       cooldownRemainingSec,
       lastErrorCode: isOffline ? "NETWORK_OFFLINE" : this.lastErrorCode,
+      lastErrorCategory: isOffline ? "network_error" : this.lastErrorCategory,
       lastErrorMessage: isOffline
         ? "Internet connection lost. Local AI and Built-in Helper still work offline."
         : this.lastErrorMessage,
@@ -204,8 +276,14 @@ export class GeminiProvider {
     };
   }
 
-  private recordFailure(code: GeminiErrorCode, message: string, retryAfterSec = 0): void {
+  private recordFailure(
+    code: GeminiErrorCode,
+    message: string,
+    retryAfterSec = 0,
+    errorCategory?: string
+  ): void {
     this.lastErrorCode = code;
+    this.lastErrorCategory = errorCategory ?? code.toLowerCase();
     this.lastErrorMessage = message;
     if (code === "QUOTA_EXCEEDED") {
       this.cooldownUntil = Date.now() + Math.max(60, retryAfterSec || 600) * 1000;
@@ -213,33 +291,48 @@ export class GeminiProvider {
       this.cooldownUntil = Date.now() + Math.max(30, retryAfterSec || 60) * 1000;
     } else if (code === "INVALID_KEY" || code === "MODEL_NOT_FOUND") {
       this.cooldownUntil = Date.now() + 120_000;
-    } else if (code === "SERVICE_UNAVAILABLE") {
+    } else if (code === "SERVICE_UNAVAILABLE" || code === "NETWORK_ERROR") {
       this.cooldownUntil = Date.now() + 20_000;
     }
   }
 
   async generate(options: {
+    feature?: GeminiFeatureId;
     systemInstruction: string;
     messages: Array<{ role: "user" | "assistant"; content: string }>;
     jsonMode?: boolean;
     onToken?: (partialText: string) => void;
   }): Promise<{ text: string; stoppedEarly: boolean; modelId: string }> {
+    if (!this.serverConnected) {
+      throw new GeminiProviderError(
+        "SERVER_ERROR",
+        "KindBean server connection is unavailable.",
+        0,
+        "server_error"
+      );
+    }
     if (!this.serverConfigured) {
       throw new GeminiProviderError(
         "NOT_CONFIGURED",
-        "Gemini API is not configured on the server."
+        "Gemini API is not configured on the server.",
+        0,
+        "not_configured"
       );
     }
     if (this.consentDecision !== "granted") {
       throw new GeminiProviderError(
         "CONSENT_REQUIRED",
-        "Please allow External Gemini AI first before sending input to Gemini."
+        "Please allow External Gemini AI first before sending input to Gemini.",
+        0,
+        "consent_required"
       );
     }
     if (typeof navigator !== "undefined" && navigator.onLine === false) {
       throw new GeminiProviderError(
         "NETWORK_OFFLINE",
-        "Internet connection lost. Using offline local AI or built-in helper instead."
+        "Internet connection lost. Using offline local AI or built-in helper instead.",
+        0,
+        "network_error"
       );
     }
     if (this.isInCooldown()) {
@@ -248,7 +341,8 @@ export class GeminiProvider {
         this.lastErrorCode ?? "QUOTA_EXCEEDED",
         this.lastErrorMessage ??
           `Gemini cooldown active (${remaining}s remaining). Using backup AI.`,
-        remaining
+        remaining,
+        this.lastErrorCategory ?? "quota_exceeded"
       );
     }
 
@@ -259,11 +353,12 @@ export class GeminiProvider {
     try {
       let response: Response;
       try {
-        response = await fetch("/api/gemini/chat", {
+        response = await fetch("/api/ai/execute", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           signal: controller.signal,
           body: JSON.stringify({
+            feature: options.feature ?? "custom",
             messages: options.messages,
             systemInstruction: options.systemInstruction,
             stream: !options.jsonMode,
@@ -275,19 +370,20 @@ export class GeminiProvider {
           return { text: "", stoppedEarly: true, modelId: this.modelName };
         }
         const isOfflineNow = typeof navigator !== "undefined" && navigator.onLine === false;
-        const code: GeminiErrorCode = isOfflineNow ? "NETWORK_OFFLINE" : "SERVICE_UNAVAILABLE";
+        const code: GeminiErrorCode = isOfflineNow ? "NETWORK_OFFLINE" : "NETWORK_ERROR";
         const msg = isOfflineNow
           ? "Internet connection lost while reaching Gemini."
           : networkErr instanceof Error
-          ? `Could not reach Gemini server route (${networkErr.message}).`
+          ? `Could not reach KindBean AI Service (${networkErr.message}).`
           : "Gemini API is currently unreachable.";
-        this.recordFailure(code, msg);
-        throw new GeminiProviderError(code, msg);
+        this.recordFailure(code, msg, 0, "network_error");
+        throw new GeminiProviderError(code, msg, 0, "network_error");
       }
 
       if (!response.ok) {
         const errPayload = (await response.json().catch(() => ({}))) as {
           errorCode?: GeminiErrorCode;
+          errorCategory?: string;
           retryAfterSec?: number;
           error?: string;
         };
@@ -297,20 +393,29 @@ export class GeminiProvider {
             ? "QUOTA_EXCEEDED"
             : response.status === 403
             ? "INVALID_KEY"
+            : response.status >= 500
+            ? "SERVER_ERROR"
             : "SERVICE_UNAVAILABLE");
         const msg =
           errPayload.error ??
           (code === "QUOTA_EXCEEDED"
             ? "Gemini quota exceeded. KindBean switched to backup AI."
             : "Gemini API is temporarily unavailable.");
-        this.recordFailure(code, msg, errPayload.retryAfterSec ?? 0);
-        throw new GeminiProviderError(code, msg, errPayload.retryAfterSec ?? 0);
+        this.recordFailure(code, msg, errPayload.retryAfterSec ?? 0, errPayload.errorCategory);
+        throw new GeminiProviderError(
+          code,
+          msg,
+          errPayload.retryAfterSec ?? 0,
+          errPayload.errorCategory
+        );
       }
 
       this.lastErrorCode = null;
+      this.lastErrorCategory = null;
       this.lastErrorMessage = null;
 
-      if (options.jsonMode) {
+      const contentType = response.headers.get("content-type") ?? "";
+      if (options.jsonMode || contentType.includes("application/json")) {
         const data = (await response.json()) as { text?: string };
         accumulated = data.text ?? "";
       } else if (response.body) {
@@ -333,11 +438,12 @@ export class GeminiProvider {
                 text?: string;
                 error?: string;
                 errorCode?: GeminiErrorCode;
+                errorCategory?: string;
               };
               if (parsed.error) {
                 const code = parsed.errorCode ?? "SERVICE_UNAVAILABLE";
-                this.recordFailure(code, parsed.error);
-                throw new GeminiProviderError(code, parsed.error);
+                this.recordFailure(code, parsed.error, 0, parsed.errorCategory);
+                throw new GeminiProviderError(code, parsed.error, 0, parsed.errorCategory);
               }
               if (parsed.text) {
                 accumulated += parsed.text;

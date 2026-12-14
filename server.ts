@@ -5,11 +5,11 @@ import path from "path";
 import express from "express";
 import type { Request, Response } from "express";
 import { fileURLToPath } from "url";
-import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 import {
   db,
   getRewardRuleNumber,
   isDbHealthy,
+  recordAIMetric,
   writeAuditLog,
   writeSystemLog,
 } from "./server/db.ts";
@@ -26,6 +26,14 @@ import {
   verifyAdminPasscode,
   verifyPassword,
 } from "./server/auth.ts";
+import {
+  AI_FEATURE_POLICIES,
+  GEMINI_MODEL,
+  executeCentralAI,
+  getConfiguredApiKey,
+  getGeminiHealthStatus,
+  resetGeminiCooldownState,
+} from "./server/aiService.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -42,38 +50,6 @@ function resolveServerPort(): number {
 }
 
 const PORT = resolveServerPort();
-const GEMINI_MODEL = "gemini-4-hydrogen";
-
-interface IncomingMessage {
-  role: "user" | "assistant" | "system";
-  content: string;
-}
-
-function getConfiguredApiKey(): string | null {
-  const candidates = [
-    process.env.GEMINI_API_KEY,
-    process.env.GEMINI_API_KEY_1,
-    process.env.GEMINI_API_KEY1,
-  ];
-  for (const raw of candidates) {
-    const key = raw?.trim();
-    if (key && key !== "MY_GEMINI_API_KEY") {
-      return key;
-    }
-  }
-  return null;
-}
-
-function createGeminiClient(apiKey: string): GoogleGenAI {
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        "User-Agent": "aistudio-build",
-      },
-    },
-  });
-}
 
 function recordActivity(
   userId: string | null,
@@ -102,27 +78,23 @@ async function startServer() {
   const authLimiter = createRateLimiter(25, 60_000);
   const rewardLimiter = createRateLimiter(30, 60_000);
   const telemetryLimiter = createRateLimiter(120, 60_000);
+  const aiLimiter = createRateLimiter(45, 60_000);
 
   // Clean up expired sessions at startup
   db.prepare("DELETE FROM sessions WHERE expires_at < ?").run(new Date().toISOString());
 
-  let geminiCooldownUntil = 0;
-  let geminiCooldownReason: "QUOTA_EXCEEDED" | "RATE_LIMITED" | null = null;
-
   app.get("/api/health", (_req: Request, res: Response) => {
-    const apiKey = getConfiguredApiKey();
-    const now = Date.now();
-    const cooldownSec =
-      geminiCooldownUntil > now ? Math.ceil((geminiCooldownUntil - now) / 1000) : 0;
-    if (cooldownSec === 0) {
-      geminiCooldownReason = null;
-    }
+    const geminiStatus = getGeminiHealthStatus();
     res.json({
       status: "ok",
-      geminiAvailable: Boolean(apiKey),
-      geminiModel: GEMINI_MODEL,
-      geminiCooldownRemainingSec: cooldownSec,
-      geminiCooldownReason,
+      geminiServerConnected: geminiStatus.serverConnected,
+      geminiAvailable: geminiStatus.configured,
+      geminiApiReady: geminiStatus.available,
+      geminiModel: geminiStatus.model,
+      geminiCooldownRemainingSec: geminiStatus.cooldownRemainingSec,
+      geminiCooldownReason: geminiStatus.cooldownReason,
+      geminiLastErrorCategory: geminiStatus.lastErrorCategory,
+      geminiLastErrorMessage: geminiStatus.lastErrorMessage,
       dbHealthy: isDbHealthy(),
       adminClaimed: hasClaimedAdmin(),
       envAdminConfigured: Boolean(getEnvAdminPasscode()),
@@ -482,9 +454,12 @@ async function startServer() {
   app.post("/api/telemetry/event", telemetryLimiter, (req: Request, res: Response) => {
     const body = req.body as {
       category?: string;
+      feature?: string;
       provider?: string;
       latencyMs?: number;
       success?: boolean;
+      fallbackUsed?: boolean;
+      errorCategory?: string;
       errorMessage?: string;
     };
 
@@ -501,18 +476,24 @@ async function startServer() {
       typeof body.category === "string" && allowedCategories.has(body.category)
         ? body.category
         : "ai_request";
+    const feature = typeof body.feature === "string" ? body.feature : "general";
     const provider =
       typeof body.provider === "string" ? body.provider.slice(0, 32) : "basic";
     const latencyMs =
       typeof body.latencyMs === "number" && Number.isFinite(body.latencyMs)
         ? Math.max(0, Math.round(body.latencyMs))
         : 0;
-    const success = body.success === false ? 0 : 1;
+    const success = body.success !== false;
 
-    db.prepare(`
-      INSERT INTO safety_metrics (id, category, provider, latency_ms, success, created_at)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `).run(crypto.randomUUID(), category, provider, latencyMs, success, new Date().toISOString());
+    recordAIMetric({
+      category,
+      feature,
+      provider,
+      latencyMs,
+      success,
+      fallbackUsed: Boolean(body.fallbackUsed),
+      errorCategory: typeof body.errorCategory === "string" ? body.errorCategory : null,
+    });
 
     if (typeof body.errorMessage === "string" && body.errorMessage.trim().length > 0) {
       writeSystemLog("error", provider, body.errorMessage);
@@ -533,8 +514,8 @@ async function startServer() {
     const envPass = getEnvAdminPasscode();
     const claimed = hasClaimedAdmin();
 
-    if (claimed && !envPass) {
-      res.status(401).json({
+    if (claimed) {
+      res.status(403).json({
         error: "An administrator account has already been claimed. Please sign in normally.",
       });
       return;
@@ -768,18 +749,62 @@ async function startServer() {
         `SELECT provider,
                 COUNT(*) AS requests,
                 COALESCE(SUM(CASE WHEN success = 0 THEN 1 ELSE 0 END), 0) AS failures,
+                COALESCE(SUM(CASE WHEN fallback_used = 1 THEN 1 ELSE 0 END), 0) AS fallbacks,
                 COALESCE(ROUND(AVG(latency_ms)), 0) AS avg_latency_ms
          FROM safety_metrics
          WHERE category IN ('ai_request', 'ai_failure')
          GROUP BY provider
          ORDER BY requests DESC`
       )
+      .all() as Array<{
+      provider: string;
+      requests: number;
+      failures: number;
+      fallbacks: number;
+      avg_latency_ms: number;
+    }>;
+
+    const byFeature = db
+      .prepare(
+        `SELECT feature,
+                COUNT(*) AS requests,
+                COALESCE(SUM(CASE WHEN success = 0 THEN 1 ELSE 0 END), 0) AS failures,
+                COALESCE(SUM(CASE WHEN fallback_used = 1 THEN 1 ELSE 0 END), 0) AS fallbacks,
+                COALESCE(ROUND(AVG(latency_ms)), 0) AS avg_latency_ms
+         FROM safety_metrics
+         WHERE category IN ('ai_request', 'ai_failure')
+         GROUP BY feature
+         ORDER BY requests DESC`
+      )
       .all();
+
+    const byErrorCategory = db
+      .prepare(
+        `SELECT error_category, COUNT(*) AS count
+         FROM safety_metrics
+         WHERE error_category IS NOT NULL AND error_category != ''
+         GROUP BY error_category
+         ORDER BY count DESC`
+      )
+      .all();
+
+    const totalRequests = byProvider.reduce((sum, r) => sum + Number(r.requests || 0), 0);
+    const totalFailures = byProvider.reduce((sum, r) => sum + Number(r.failures || 0), 0);
+    const totalFallbacks = byProvider.reduce((sum, r) => sum + Number(r.fallbacks || 0), 0);
 
     res.json({
       byProvider,
+      byFeature,
+      byErrorCategory,
+      totals: {
+        totalRequests,
+        totalFailures,
+        totalFallbacks,
+        fallbackRatePct: totalRequests > 0 ? Math.round((totalFallbacks / totalRequests) * 100) : 0,
+      },
       geminiConfigured: Boolean(getConfiguredApiKey()),
       geminiModel: GEMINI_MODEL,
+      geminiStatus: getGeminiHealthStatus(),
     });
   });
 
@@ -967,249 +992,30 @@ async function startServer() {
     res.json({ ok: true, retentionDays: days });
   });
 
-  // --- GEMINI PROXY (PRIMARY AI WHEN CONFIGURED & PERMITTED) ---
-  function classifyGeminiError(err: unknown): {
-    status: number;
-    errorCode:
-      | "QUOTA_EXCEEDED"
-      | "RATE_LIMITED"
-      | "INVALID_KEY"
-      | "MODEL_NOT_FOUND"
-      | "SERVICE_UNAVAILABLE";
-    userMessage: string;
-    retryable: boolean;
-    cooldownMs: number;
-  } {
-    const rawMsg = err instanceof Error ? err.message : String(err ?? "");
-    const lower = rawMsg.toLowerCase();
-    const statusProp =
-      typeof err === "object" && err !== null && "status" in err
-        ? Number((err as { status?: unknown }).status)
-        : 0;
-
-    if (
-      statusProp === 429 ||
-      lower.includes("resource_exhausted") ||
-      lower.includes("free tier is not available") ||
-      lower.includes("free tier") ||
-      lower.includes("quota") ||
-      lower.includes("429")
-    ) {
-      const isShortRate =
-        lower.includes("rate limit") || lower.includes("too many requests per minute");
-      const isFreeTierDisabled = lower.includes("free tier is not available");
-      return {
-        status: 429,
-        errorCode: isShortRate ? "RATE_LIMITED" : "QUOTA_EXCEEDED",
-        userMessage: isShortRate
-          ? "Gemini is receiving too many requests right now (rate limit). Switching to an available backup AI."
-          : isFreeTierDisabled
-          ? "Gemini free-tier quota is unavailable for this project right now. KindBean switched to an available backup AI instead of retrying Gemini."
-          : "Gemini free-tier quota exceeded. KindBean will switch to an available backup AI instead of retrying Gemini.",
-        retryable: false,
-        cooldownMs: isShortRate ? 60_000 : 10 * 60_000,
-      };
-    }
-
-    if (
-      statusProp === 401 ||
-      statusProp === 403 ||
-      lower.includes("api_key_invalid") ||
-      lower.includes("permission_denied") ||
-      lower.includes("api key not valid")
-    ) {
-      return {
-        status: 403,
-        errorCode: "INVALID_KEY",
-        userMessage:
-          "Gemini API could not authenticate with the server key. Switching to local or built-in KindBean support.",
-        retryable: false,
-        cooldownMs: 5 * 60_000,
-      };
-    }
-
-    if (statusProp === 404 || lower.includes("not_found")) {
-      return {
-        status: 404,
-        errorCode: "MODEL_NOT_FOUND",
-        userMessage:
-          "The configured Gemini model was unavailable. KindBean is switching to backup AI.",
-        retryable: false,
-        cooldownMs: 60_000,
-      };
-    }
-
-    return {
-      status: 503,
-      errorCode: "SERVICE_UNAVAILABLE",
-      userMessage:
-        "Gemini API is temporarily unavailable. KindBean is switching to backup AI or Basic Mode.",
-      retryable: true,
-      cooldownMs: 30_000,
-    };
-  }
-
-  app.post("/api/gemini/reset-cooldown", (_req: Request, res: Response) => {
-    geminiCooldownUntil = 0;
-    geminiCooldownReason = null;
-    res.json({ ok: true });
+  // --- CENTRAL KINDBEAN AI SERVICE ROUTES ---
+  app.get("/api/ai/status", (_req: Request, res: Response) => {
+    res.json({
+      gemini: getGeminiHealthStatus(),
+      features: Object.values(AI_FEATURE_POLICIES).map((policy) => ({
+        id: policy.id,
+        label: policy.label,
+        taskKind: policy.taskKind,
+        jsonMode: policy.jsonMode,
+      })),
+    });
   });
 
-  app.post("/api/gemini/chat", async (req: Request, res: Response) => {
-    const apiKey = getConfiguredApiKey();
-    if (!apiKey) {
-      res.status(503).json({
-        errorCode: "NOT_CONFIGURED",
-        error:
-          "Gemini API is not configured on this server. KindBean continues using local AI or Basic Mode.",
-      });
-      return;
-    }
+  app.post("/api/gemini/reset-cooldown", aiLimiter, (_req: Request, res: Response) => {
+    resetGeminiCooldownState();
+    res.json({ ok: true, gemini: getGeminiHealthStatus() });
+  });
 
-    const now = Date.now();
-    if (geminiCooldownUntil > now) {
-      const retryAfterSec = Math.ceil((geminiCooldownUntil - now) / 1000);
-      res.status(429).json({
-        errorCode: geminiCooldownReason ?? "QUOTA_EXCEEDED",
-        retryAfterSec,
-        error:
-          geminiCooldownReason === "RATE_LIMITED"
-            ? `Gemini rate limit pause active (${retryAfterSec}s remaining). Using backup AI.`
-            : `Gemini quota exceeded (${retryAfterSec}s cooldown active). Using backup AI without repeatedly calling Gemini.`,
-      });
-      return;
-    }
+  app.post("/api/ai/execute", aiLimiter, (req: Request, res: Response) => {
+    void executeCentralAI(req, res);
+  });
 
-    const body = req.body as {
-      messages?: IncomingMessage[];
-      systemInstruction?: string;
-      stream?: boolean;
-      jsonMode?: boolean;
-    };
-
-    if (!Array.isArray(body?.messages) || body.messages.length === 0) {
-      res.status(400).json({ errorCode: "BAD_REQUEST", error: "Please provide at least one message." });
-      return;
-    }
-
-    const sanitizedMessages = body.messages
-      .filter(
-        (m): m is IncomingMessage =>
-          Boolean(m) &&
-          (m.role === "user" || m.role === "assistant") &&
-          typeof m.content === "string" &&
-          m.content.trim().length > 0
-      )
-      .slice(-20)
-      .map((m) => ({
-        role: m.role === "assistant" ? ("model" as const) : ("user" as const),
-        parts: [{ text: m.content.slice(0, 8000) }],
-      }));
-
-    if (sanitizedMessages.length === 0) {
-      res.status(400).json({ errorCode: "BAD_REQUEST", error: "Message content cannot be empty." });
-      return;
-    }
-
-    const systemInstruction =
-      typeof body.systemInstruction === "string"
-        ? body.systemInstruction.slice(0, 4000)
-        : "You are KindBean, a helpful, empathetic, age-appropriate digital citizenship assistant for students.";
-
-    const ai = createGeminiClient(apiKey);
-    const wantsStream = Boolean(body.stream) && !Boolean(body.jsonMode);
-
-    const runWithTransientRetry = async <T,>(fn: () => Promise<T>): Promise<T> => {
-      try {
-        return await fn();
-      } catch (firstErr) {
-        const classified = classifyGeminiError(firstErr);
-        if (!classified.retryable) {
-          throw firstErr;
-        }
-        await new Promise((r) => setTimeout(r, 600));
-        return await fn();
-      }
-    };
-
-    try {
-      if (wantsStream) {
-        const streamResponse = await runWithTransientRetry(() =>
-          ai.models.generateContentStream({
-            model: GEMINI_MODEL,
-            contents: sanitizedMessages,
-            config: {
-              systemInstruction,
-              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            },
-          })
-        );
-
-        res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
-        res.setHeader("Cache-Control", "no-cache, no-transform");
-        res.setHeader("Connection", "keep-alive");
-
-        const abortController = new AbortController();
-        req.on("close", () => {
-          abortController.abort();
-        });
-
-        for await (const chunk of streamResponse) {
-          if (abortController.signal.aborted) {
-            break;
-          }
-          const delta = chunk.text ?? "";
-          if (delta.length > 0) {
-            res.write(`data: ${JSON.stringify({ text: delta })}\n\n`);
-          }
-        }
-        res.write("data: [DONE]\n\n");
-        res.end();
-        return;
-      }
-
-      const response = await runWithTransientRetry(() =>
-        ai.models.generateContent({
-          model: GEMINI_MODEL,
-          contents: sanitizedMessages,
-          config: {
-            systemInstruction,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            ...(body.jsonMode ? { responseMimeType: "application/json" } : {}),
-          },
-        })
-      );
-
-      res.json({
-        text: response.text ?? "",
-        model: GEMINI_MODEL,
-      });
-    } catch (err: unknown) {
-      const classified = classifyGeminiError(err);
-      const rawMsg = err instanceof Error ? err.message : "Failed to reach Gemini API.";
-      writeSystemLog("error", "gemini-proxy", `[${classified.errorCode}] ${rawMsg}`);
-
-      if (classified.errorCode === "QUOTA_EXCEEDED" || classified.errorCode === "RATE_LIMITED") {
-        geminiCooldownUntil = Date.now() + classified.cooldownMs;
-        geminiCooldownReason = classified.errorCode;
-      }
-
-      if (res.headersSent) {
-        res.write(
-          `data: ${JSON.stringify({
-            errorCode: classified.errorCode,
-            error: classified.userMessage,
-          })}\n\n`
-        );
-        res.end();
-      } else {
-        res.status(classified.status).json({
-          errorCode: classified.errorCode,
-          retryAfterSec: Math.ceil(classified.cooldownMs / 1000),
-          error: classified.userMessage,
-        });
-      }
-    }
+  app.post("/api/gemini/chat", aiLimiter, (req: Request, res: Response) => {
+    void executeCentralAI(req, res);
   });
 
   // Ensure unmatched or errored API calls return JSON instead of HTML

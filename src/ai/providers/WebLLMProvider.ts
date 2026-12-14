@@ -12,10 +12,11 @@ import {
   resolveActualWebLLMModelId,
 } from "../../services/models";
 import type { HardwareReport, ModelCatalogEntry } from "../../types/kindbean";
-import type { AIProviderStatusCode } from "./TransformersProvider";
+import type { AIProviderStatusCode, ModelLifecycleState } from "./TransformersProvider";
 
 export interface WebLLMState {
   status: AIProviderStatusCode;
+  lifecycleState: ModelLifecycleState;
   progress: number;
   detail: string;
   selectedModel: ModelCatalogEntry;
@@ -29,6 +30,7 @@ export class WebLLMProvider {
   private engine: WebWorkerMLCEngine | null = null;
   private worker: Worker | null = null;
   private status: AIProviderStatusCode = "BASIC MODE";
+  private lifecycleState: ModelLifecycleState = "Not downloaded";
   private progress = 0;
   private detail = "Model not downloaded or loaded yet (optional local LLM).";
   private selectedModel: ModelCatalogEntry = WEBLLM_MODELS[0];
@@ -48,6 +50,7 @@ export class WebLLMProvider {
   getState(): WebLLMState {
     return {
       status: this.status,
+      lifecycleState: this.lifecycleState,
       progress: this.progress,
       detail: this.detail,
       selectedModel: this.selectedModel,
@@ -73,8 +76,15 @@ export class WebLLMProvider {
       this.selectedModel = recommendWebLLMModel(hw);
       if (hw.compatibilityLevel === "incompatible") {
         this.status = "UNAVAILABLE";
-        this.detail = "Device does not support WebLLM (WebGPU unavailable).";
+        this.lifecycleState = hw.webgpuSupported ? "Unavailable" : "Not installed";
+        this.detail = hw.webgpuSupported
+          ? "Device does not have a usable WebGPU graphics adapter."
+          : "WebGPU is not supported/installed on this browser.";
         this.error = hw.errorReason ?? "Device does not support WebLLM.";
+      } else if (this.status === "UNAVAILABLE") {
+        this.status = "BASIC MODE";
+        this.lifecycleState = "Not downloaded";
+        this.error = null;
       }
     }
     if (includeCacheScan && hw.adapterAvailable) {
@@ -109,6 +119,7 @@ export class WebLLMProvider {
 
     if (!this.hardware || this.hardware.compatibilityLevel === "incompatible") {
       this.status = "UNAVAILABLE";
+      this.lifecycleState = this.hardware?.webgpuSupported ? "Unavailable" : "Not installed";
       this.error =
         "Device does not support WebLLM: WebGPU is unavailable or disabled on this browser.";
       this.detail = "Device does not support WebLLM — use Gemini, Transformers.js, or Built-in Helper.";
@@ -120,6 +131,7 @@ export class WebLLMProvider {
     const isCached = this.isSelectedModelCached();
     if (!isCached && storageAvail !== null && storageAvail < this.selectedModel.estimatedDownloadMB) {
       this.status = "ERROR";
+      this.lifecycleState = "Failed";
       this.error = `Insufficient device resources: ~${this.selectedModel.estimatedDownloadMB} MB download needed, but only ~${storageAvail} MB browser storage is available.`;
       this.detail = "Insufficient storage space for this WebLLM model. Pick a smaller model or free disk space.";
       onUpdate?.(this.getState());
@@ -127,7 +139,8 @@ export class WebLLMProvider {
     }
 
     if (!isCached && typeof navigator !== "undefined" && navigator.onLine === false) {
-      this.status = "ERROR";
+      this.status = "UNAVAILABLE";
+      this.lifecycleState = "Unavailable";
       this.error = "Internet connection lost: cannot download uncached WebLLM weights while offline.";
       this.detail = "Offline with no cached WebLLM model.";
       onUpdate?.(this.getState());
@@ -138,6 +151,7 @@ export class WebLLMProvider {
 
     try {
       this.status = "LOADING";
+      this.lifecycleState = isCached ? "Loading" : "Downloading";
       this.progress = 2;
       this.detail = isCached
         ? `Loading cached ${this.selectedModel.displayName} into GPU memory...`
@@ -154,7 +168,14 @@ export class WebLLMProvider {
       const engine = await CreateWebWorkerMLCEngine(worker, targetId, {
         initProgressCallback: (report: InitProgressReport) => {
           if (this.cancelled) return;
-          this.progress = Math.max(1, Math.min(100, Math.round(report.progress * 100)));
+          const pct = Math.max(1, Math.min(100, Math.round(report.progress * 100)));
+          const lowerReport = report.text.toLowerCase();
+          if (lowerReport.includes("fetch") || lowerReport.includes("download")) {
+            this.lifecycleState = "Downloading";
+          } else {
+            this.lifecycleState = isCached || pct > 80 ? "Loading" : "Downloading";
+          }
+          this.progress = pct;
           this.detail = report.text;
           onUpdate?.(this.getState());
         },
@@ -168,6 +189,7 @@ export class WebLLMProvider {
 
       this.engine = engine;
       this.status = "READY";
+      this.lifecycleState = "Ready";
       this.progress = 100;
       this.detail = `Local AI ready (${this.selectedModel.displayName}) on WebGPU.`;
       await this.checkHardwareAndCache(true);
@@ -179,6 +201,7 @@ export class WebLLMProvider {
       const raw = err instanceof Error ? err.message : String(err);
       const lower = raw.toLowerCase();
       this.status = "ERROR";
+      this.lifecycleState = "Failed";
 
       if (typeof navigator !== "undefined" && navigator.onLine === false) {
         this.error = "Internet connection lost while downloading WebLLM model files.";
@@ -289,8 +312,13 @@ export class WebLLMProvider {
       }
       this.worker = null;
     }
-    this.status =
-      this.hardware?.compatibilityLevel === "incompatible" ? "UNAVAILABLE" : "BASIC MODE";
+    if (this.hardware?.compatibilityLevel === "incompatible") {
+      this.status = "UNAVAILABLE";
+      this.lifecycleState = this.hardware.webgpuSupported ? "Unavailable" : "Not installed";
+    } else {
+      this.status = "BASIC MODE";
+      this.lifecycleState = "Not downloaded";
+    }
     this.progress = 0;
     this.detail = "WebLLM unloaded (download cancelled or freed from GPU memory).";
     onUpdate?.(this.getState());

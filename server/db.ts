@@ -56,9 +56,12 @@ const SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS safety_metrics (
     id TEXT PRIMARY KEY,
     category TEXT NOT NULL,
+    feature TEXT NOT NULL DEFAULT 'general',
     provider TEXT NOT NULL,
     latency_ms INTEGER NOT NULL DEFAULT 0,
     success INTEGER NOT NULL DEFAULT 1,
+    fallback_used INTEGER NOT NULL DEFAULT 0,
+    error_category TEXT,
     created_at TEXT NOT NULL
   );
 
@@ -87,8 +90,25 @@ const SCHEMA_SQL = `
   );
 `;
 
+function ensureSafetyMetricsColumns(database: DatabaseSync): void {
+  const columns = database.prepare("PRAGMA table_info(safety_metrics)").all() as Array<{
+    name?: string;
+  }>;
+  const existingNames = new Set(columns.map((c) => c.name));
+  if (!existingNames.has("feature")) {
+    database.exec("ALTER TABLE safety_metrics ADD COLUMN feature TEXT NOT NULL DEFAULT 'general';");
+  }
+  if (!existingNames.has("fallback_used")) {
+    database.exec("ALTER TABLE safety_metrics ADD COLUMN fallback_used INTEGER NOT NULL DEFAULT 0;");
+  }
+  if (!existingNames.has("error_category")) {
+    database.exec("ALTER TABLE safety_metrics ADD COLUMN error_category TEXT;");
+  }
+}
+
 function initializeSchemaAndDefaults(database: DatabaseSync): void {
   database.exec(SCHEMA_SQL);
+  ensureSafetyMetricsColumns(database);
 
   const defaultRules: Array<[string, string]> = [
     ["verify_points", "10"],
@@ -171,9 +191,49 @@ export const db: DatabaseSync = openWritableDatabase();
 export function redactSecrets(input: string): string {
   return input
     .replace(/AIza[0-9A-Za-z_-]{20,}/g, "[REDACTED_API_KEY]")
+    .replace(/ya29\.[0-9A-Za-z._-]+/g, "[REDACTED_OAUTH_TOKEN]")
     .replace(/sk-[0-9A-Za-z_-]{16,}/g, "[REDACTED_SECRET]")
     .replace(/Bearer\s+[0-9A-Za-z._-]+/gi, "Bearer [REDACTED_TOKEN]")
     .replace(/(password|passcode|token|secret)\s*[:=]\s*[^\s,;]+/gi, "$1=[REDACTED]");
+}
+
+export function recordAIMetric(params: {
+  category: string;
+  feature?: string;
+  provider: string;
+  latencyMs?: number;
+  success?: boolean;
+  fallbackUsed?: boolean;
+  errorCategory?: string | null;
+}): void {
+  const category = params.category.slice(0, 48) || "ai_request";
+  const feature = (params.feature ?? "general").slice(0, 48) || "general";
+  const provider = params.provider.slice(0, 32) || "basic";
+  const latencyMs =
+    typeof params.latencyMs === "number" && Number.isFinite(params.latencyMs)
+      ? Math.max(0, Math.round(params.latencyMs))
+      : 0;
+  const success = params.success === false ? 0 : 1;
+  const fallbackUsed = params.fallbackUsed ? 1 : 0;
+  const errorCategory =
+    typeof params.errorCategory === "string" && params.errorCategory.trim().length > 0
+      ? params.errorCategory.trim().slice(0, 48)
+      : null;
+
+  db.prepare(`
+    INSERT INTO safety_metrics (id, category, feature, provider, latency_ms, success, fallback_used, error_category, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    crypto.randomUUID(),
+    category,
+    feature,
+    provider,
+    latencyMs,
+    success,
+    fallbackUsed,
+    errorCategory,
+    new Date().toISOString()
+  );
 }
 
 export function writeSystemLog(

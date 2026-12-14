@@ -145,9 +145,25 @@ export function requireAdmin(req: AuthedRequest, res: Response, next: NextFuncti
 
 export function createRateLimiter(maxRequests: number, windowMs: number) {
   const hits = new Map<string, number[]>();
+  let checkCounter = 0;
+
   return (req: Request, res: Response, next: NextFunction) => {
     const key = req.ip || "local";
     const now = Date.now();
+    checkCounter += 1;
+
+    if (checkCounter >= 250 || hits.size > 1000) {
+      checkCounter = 0;
+      for (const [entryKey, timestamps] of hits.entries()) {
+        const active = timestamps.filter((ts) => now - ts < windowMs);
+        if (active.length === 0) {
+          hits.delete(entryKey);
+        } else {
+          hits.set(entryKey, active);
+        }
+      }
+    }
+
     const list = (hits.get(key) ?? []).filter((ts) => now - ts < windowMs);
     if (list.length >= maxRequests) {
       res.status(429).json({
