@@ -438,7 +438,7 @@ export class KindBeanAIRouter {
 
     if (this.preferredProvider === "transformers") {
       return {
-        tryGemini: this.autoSwitchEnabled && taskKind === "generation",
+        tryGemini: this.autoSwitchEnabled,
         tryWebLLM: this.autoSwitchEnabled,
         tryTransformers: taskKind === "classification",
       };
@@ -727,9 +727,11 @@ export class KindBeanAIRouter {
 
         void emitTelemetry({
           category: "ai_request",
+          feature: "kindscan",
           provider: "webllm",
           latencyMs: performance.now() - t0,
           success: Boolean(parsed),
+          fallbackUsed: Boolean(geminiReason),
         });
 
         if (parsed?.category && parsed?.explanation) {
@@ -760,16 +762,22 @@ export class KindBeanAIRouter {
       } catch (err) {
         void emitTelemetry({
           category: "ai_failure",
+          feature: "kindscan",
           provider: "webllm",
           latencyMs: performance.now() - t0,
           success: false,
+          errorCategory: "inference_error",
           errorMessage: err instanceof Error ? err.message : "KindScan WebLLM failed",
         });
       }
     }
 
-    // If preferredProvider was webllm and failed/not ready, try Gemini if autoSwitchEnabled
-    if (order.tryGemini && this.preferredProvider === "webllm") {
+    // If preferredProvider was webllm (or transformers unloaded) and autoSwitchEnabled is ON, try Gemini
+    if (
+      order.tryGemini &&
+      (this.preferredProvider === "webllm" ||
+        (this.preferredProvider === "transformers" && !sentimentSignal && !zeroShotHint))
+    ) {
       const prompt = [
         "Examine this message carefully:",
         KindSafetyEngine.wrapQuotedData("user_message", message),
@@ -795,7 +803,10 @@ export class KindBeanAIRouter {
           ).text,
           providerKey: "gemini",
           modeUsed: "Google Gemini (Fallback)",
-          fallbackNotice: "WebLLM is not loaded yet — switched to Google Gemini.",
+          fallbackNotice:
+            this.preferredProvider === "transformers"
+              ? "Transformers.js is not loaded yet — switched to Google Gemini."
+              : "WebLLM is not loaded yet — switched to Google Gemini.",
           isBasicFallback: false,
         };
       }
@@ -844,6 +855,7 @@ export class KindBeanAIRouter {
     if (!safety.allowedToGenerate) {
       void emitTelemetry({
         category: safety.flagCategory ?? "potentially_harmful_flag",
+        feature: "verify_and_earn",
         provider: "safety-engine",
         success: true,
       });
@@ -958,9 +970,11 @@ export class KindBeanAIRouter {
 
         void emitTelemetry({
           category: "ai_request",
+          feature: "verify_and_earn",
           provider: "webllm",
           latencyMs: performance.now() - t0,
           success: Boolean(parsed),
+          fallbackUsed: Boolean(geminiReason),
         });
 
         if (typeof parsed?.isPositive === "boolean" && parsed?.explanation) {
@@ -1000,12 +1014,70 @@ export class KindBeanAIRouter {
       } catch (err) {
         void emitTelemetry({
           category: "ai_failure",
+          feature: "verify_and_earn",
           provider: "webllm",
           latencyMs: performance.now() - t0,
           success: false,
+          errorCategory: "inference_error",
           errorMessage: err instanceof Error ? err.message : "Verify & Earn WebLLM failed",
         });
       }
+    }
+
+    // If preferredProvider was webllm (or transformers unloaded) with autoSwitchEnabled ON, try Gemini
+    if (
+      order.tryGemini &&
+      (this.preferredProvider === "webllm" ||
+        (this.preferredProvider === "transformers" && !sentimentSignal))
+    ) {
+      const prompt = [
+        "Verify whether this student sentence is positive/kind or negative/unkind, and correct it if negative:",
+        KindSafetyEngine.wrapQuotedData("user_message", message),
+      ].join("\n\n");
+
+      const { parsed, failureMessage } = await this.runGeminiJson<{
+        isPositive?: boolean;
+        explanation?: string;
+        correctedSentence?: string | null;
+        tip?: string;
+      }>("verify_and_earn", VERIFY_AND_EARN_SYSTEM_PROMPT, prompt, t0);
+
+      if (typeof parsed?.isPositive === "boolean" && parsed?.explanation) {
+        const finalPositive = baselineNoAi.triggeredTerms.length > 0 ? false : parsed.isPositive;
+        const correctedRaw =
+          typeof parsed.correctedSentence === "string" && parsed.correctedSentence.trim().length > 0
+            ? parsed.correctedSentence.trim()
+            : baselineNoAi.correctedSentence;
+
+        const notice =
+          this.preferredProvider === "transformers"
+            ? "Transformers.js is not loaded yet — switched to Google Gemini."
+            : "WebLLM is not loaded yet — switched to Google Gemini.";
+        this.lastRouterNotice = notice;
+        this.notify();
+
+        return {
+          isPositive: finalPositive,
+          toneLabel: finalPositive ? "Positive & Kind" : "Negative / Unkind",
+          explanation: KindSafetyEngine.filterOutput(
+            finalPositive || parsed.isPositive === false
+              ? parsed.explanation
+              : baselineNoAi.explanation
+          ).text,
+          correctedSentence: finalPositive
+            ? null
+            : KindSafetyEngine.filterOutput(
+                correctedRaw ??
+                  "I'd like to share how I feel respectfully so we can work things out."
+              ).text,
+          tip: KindSafetyEngine.filterOutput(parsed.tip ?? baselineNoAi.tip).text,
+          providerKey: "gemini",
+          modeUsed: "Google Gemini (Fallback)",
+          fallbackNotice: notice,
+          isBasicFallback: false,
+        };
+      }
+      geminiReason = failureMessage;
     }
 
     const chosen: ActiveProviderKey = sentimentSignal ? "transformers" : "basic";
@@ -1115,9 +1187,11 @@ export class KindBeanAIRouter {
 
         void emitTelemetry({
           category: "ai_request",
+          feature: "kindness_lab",
           provider: "webllm",
           latencyMs: performance.now() - t0,
           success: Boolean(parsed),
+          fallbackUsed: Boolean(geminiReason),
         });
 
         if (parsed?.friendly && parsed?.respectful && parsed?.professional) {
@@ -1141,8 +1215,11 @@ export class KindBeanAIRouter {
       } catch (err) {
         void emitTelemetry({
           category: "ai_failure",
+          feature: "kindness_lab",
           provider: "webllm",
+          latencyMs: performance.now() - t0,
           success: false,
+          errorCategory: "inference_error",
           errorMessage: err instanceof Error ? err.message : "Rewrite WebLLM failed",
         });
       }
@@ -1310,9 +1387,11 @@ export class KindBeanAIRouter {
         });
         void emitTelemetry({
           category: "ai_request",
+          feature,
           provider: "webllm",
           latencyMs: performance.now() - t0,
           success: true,
+          fallbackUsed: Boolean(geminiReason),
         });
         const checked = KindSafetyEngine.filterOutput(res.text);
         const notice = this.buildFallbackExplanation(geminiReason, "webllm", true);
@@ -1329,8 +1408,11 @@ export class KindBeanAIRouter {
       } catch (err) {
         void emitTelemetry({
           category: "ai_failure",
+          feature,
           provider: "webllm",
+          latencyMs: performance.now() - t0,
           success: false,
+          errorCategory: "inference_error",
           errorMessage: err instanceof Error ? err.message : "WebLLM empathy chat failed",
         });
       }
@@ -1536,6 +1618,48 @@ export class KindBeanAIRouter {
       }
     }
 
+    // If preferredProvider was webllm (or transformers unloaded) with autoSwitchEnabled ON, try Gemini
+    if (
+      order.tryGemini &&
+      (this.preferredProvider === "webllm" ||
+        (this.preferredProvider === "transformers" && !claimHint))
+    ) {
+      const prompt = KindSafetyEngine.wrapQuotedData("user_claim", claim);
+      const { parsed, failureMessage } = await this.runGeminiJson<{
+        claimCategory?: string;
+        availableEvidence?: string;
+        missingEvidence?: string[];
+        uncertainty?: string;
+        explanation?: string;
+      }>("truthcheck", TRUTHCHECK_SYSTEM_PROMPT, prompt, t0);
+
+      if (parsed?.claimCategory && parsed?.explanation) {
+        const notice =
+          this.preferredProvider === "transformers"
+            ? "Transformers.js is not loaded yet — switched to Google Gemini."
+            : "WebLLM is not loaded yet — switched to Google Gemini.";
+        this.lastRouterNotice = notice;
+        this.notify();
+        return {
+          claimCategory: parsed.claimCategory,
+          availableEvidence:
+            parsed.availableEvidence ?? "No primary source included in the claim.",
+          missingEvidence: parsed.missingEvidence ?? [
+            "Primary source, date, and corroborating references.",
+          ],
+          uncertainty:
+            parsed.uncertainty ??
+            "Unverified — AI models without live primary sources cannot verify breaking claims.",
+          explanation: KindSafetyEngine.filterOutput(parsed.explanation).text,
+          providerKey: "gemini",
+          modeUsed: "Google Gemini (Fallback)",
+          fallbackNotice: notice,
+          isBasicFallback: false,
+        };
+      }
+      geminiReason = failureMessage;
+    }
+
     // 4. Transformers.js + Smart Rules OR Built-in Non-AI Smart Rules
     const basic = runBasicTruthCheck(claim);
     const chosen: ActiveProviderKey = claimHint ? "transformers" : "basic";
@@ -1631,7 +1755,37 @@ export class KindBeanAIRouter {
           isBasicFallback: false,
         };
       } catch {
-        // Fall through to curated story
+        // Fall through
+      }
+    }
+
+    // If user preferred WebLLM and it wasn't ready, try Gemini when autoSwitchEnabled
+    if (order.tryGemini && this.preferredProvider === "webllm") {
+      if (this.gemini.isReady()) {
+        try {
+          const res = await this.gemini.generate({
+            feature: "kind_stories",
+            systemInstruction: STORY_GENERATOR_SYSTEM_PROMPT,
+            messages: [{ role: "user", content: storyPrompt }],
+          });
+          const notice = "WebLLM is not loaded yet — switched automatically to Google Gemini.";
+          this.lastRouterNotice = notice;
+          this.notify();
+          const checked = KindSafetyEngine.filterOutput(res.text);
+          return {
+            title: `KindBean Story: ${topic}`,
+            body: checked.text,
+            reflectionPrompt: "What would you do in this character's shoes?",
+            providerKey: "gemini",
+            modeUsed: "Google Gemini (Fallback)",
+            fallbackNotice: notice,
+            isBasicFallback: false,
+          };
+        } catch (err) {
+          geminiReason = err instanceof Error ? err.message : "Gemini API is unavailable.";
+        }
+      } else {
+        geminiReason = this.formatGeminiUnavailableReason().message;
       }
     }
 
