@@ -88,6 +88,31 @@ const SCHEMA_SQL = `
     value TEXT NOT NULL,
     updated_at TEXT NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS deed_submissions (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    deed_text TEXT NOT NULL,
+    normalized_hash TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('APPROVED', 'PENDING', 'REJECTED')),
+    points_awarded INTEGER NOT NULL DEFAULT 0,
+    suggested_points INTEGER NOT NULL DEFAULT 0,
+    tier_label TEXT NOT NULL,
+    evaluation_reason TEXT NOT NULL,
+    encouraging_message TEXT NOT NULL,
+    assessment_source TEXT NOT NULL DEFAULT 'KindSprout Smart Evaluator (Text Assessment — Not Independently Verified)',
+    reviewed_by_admin_id TEXT,
+    reviewed_at TEXT,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_deed_submissions_user_created
+    ON deed_submissions (user_id, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_deed_submissions_status_created
+    ON deed_submissions (status, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_deed_submissions_user_hash
+    ON deed_submissions (user_id, normalized_hash);
 `;
 
 function ensureSafetyMetricsColumns(database: DatabaseSync): void {
@@ -280,6 +305,22 @@ export function getRewardRuleNumber(key: string, fallback: number): number {
     .get(key) as { value?: string } | undefined;
   const parsed = Number(row?.value);
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+}
+
+export function runInTransaction<T>(fn: () => T): T {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const result = fn();
+    db.exec("COMMIT");
+    return result;
+  } catch (err) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      // Ignore rollback failure if transaction was already closed
+    }
+    throw err;
+  }
 }
 
 export function isDbHealthy(): boolean {

@@ -120,12 +120,57 @@ export interface UnifiedVerifyAndEarnOutput {
   };
 }
 
+export type TruthCheckVerdict =
+  | "TRUE"
+  | "MOSTLY TRUE"
+  | "PARTLY TRUE"
+  | "FALSE"
+  | "MISLEADING"
+  | "UNVERIFIED"
+  | "OUTDATED";
+
+export interface TruthCheckSourceItem {
+  id: string;
+  title: string;
+  publisher: string;
+  publishedAt: string | null;
+  url: string;
+  credibilityTier: 1 | 2 | 3 | 4 | 5 | 6;
+  credibilityLabel: string;
+  evidenceSummary: string;
+  stance: "supports" | "contradicts" | "mixed" | "context";
+  originProvider: string;
+  verifiedReachable: boolean;
+}
+
+export interface TruthCheckProviderStatus {
+  id: string;
+  name: string;
+  status: "ok" | "no_results" | "not_configured" | "quota_exceeded" | "unavailable";
+  detail: string;
+  resultsCount: number;
+}
+
 export interface UnifiedTruthCheckOutput {
+  verdict: TruthCheckVerdict;
+  verdictSummary: string;
   claimCategory: string;
+  searchQueryUsed: string;
+  whatSourcesSay: string;
+  analysisConclusion: string;
+  conflictingSourcesNote: string | null;
   availableEvidence: string;
   missingEvidence: string[];
   uncertainty: string;
   explanation: string;
+  sources: TruthCheckSourceItem[];
+  independentSourceCount: number;
+  providerStatuses: TruthCheckProviderStatus[];
+  checkedAt: string;
+  expiresAt?: string;
+  cacheHit?: boolean;
+  isTimeSensitive?: boolean;
+  searchServiceUnavailable?: boolean;
   providerKey: ActiveProviderKey;
   modeUsed: string;
   fallbackNotice?: string;
@@ -140,6 +185,8 @@ export interface UnifiedRewriteOutput {
   explanation: string;
   providerKey: ActiveProviderKey;
   modeUsed: string;
+  supportingAnalysis?: string;
+  alreadyConstructive?: boolean;
   fallbackNotice?: string;
   isBasicFallback: boolean;
 }
@@ -1112,12 +1159,12 @@ export class KindBeanAIRouter {
     if (!draft.trim()) {
       return {
         originalText: draft,
-        friendly: "Please type a short draft first.",
-        respectful: "Type or paste a draft message before running Kindness Lab.",
-        professional: "No draft message was entered yet.",
-        explanation: "Kindness Lab needs a message draft to rewrite.",
+        friendly: "Please enter a sentence or message first.",
+        respectful: "Type or paste a sentence before clicking Transform.",
+        professional: "No sentence was entered yet.",
+        explanation: "Kindness Transformation Lab needs a sentence to transform.",
         providerKey: "basic",
-        modeUsed: "Input Validation",
+        modeUsed: "Smart Rules",
         isBasicFallback: true,
       };
     }
@@ -1137,82 +1184,132 @@ export class KindBeanAIRouter {
     }
 
     const t0 = performance.now();
-    const order = this.getEffectiveProviderOrder("generation");
-    let geminiReason: string | null = null;
-    const prompt = `Rewrite this specific student input into three genuinely different, tailored Friendly, Respectful, and Professional options:\n\n${KindSafetyEngine.wrapQuotedData("user_draft", draft)}`;
 
-    // 1. Primary AI: Google Gemini
-    if (order.tryGemini && this.preferredProvider !== "webllm") {
-      const { parsed, failureMessage } = await this.runGeminiJson<{
-        friendly?: string;
-        respectful?: string;
-        professional?: string;
-        explanation?: string;
-      }>("kindness_lab", KINDNESS_LAB_SYSTEM_PROMPT, prompt, t0);
-
-      if (parsed?.friendly && parsed?.respectful && parsed?.professional) {
-        this.lastRouterNotice = null;
-        this.notify();
-        return {
-          originalText: draft,
-          friendly: KindSafetyEngine.filterOutput(parsed.friendly).text,
-          respectful: KindSafetyEngine.filterOutput(parsed.respectful).text,
-          professional: KindSafetyEngine.filterOutput(parsed.professional).text,
-          explanation: KindSafetyEngine.filterOutput(
-            parsed.explanation ?? "These versions keep your core message while lowering tension."
-          ).text,
-          providerKey: "gemini",
-          modeUsed: "Google Gemini (Primary)",
-          isBasicFallback: false,
-        };
+    // 1. Optional supporting analysis via Transformers.js (sentiment & tone ONLY — never generation)
+    let supportingAnalysis: string | undefined;
+    if (this.preferredProvider !== "basic" && this.transformers.isReady()) {
+      try {
+        const [sentiment, tone] = await Promise.all([
+          this.transformers.classifySentiment(draft),
+          this.transformers.classifyLabels(draft, [
+            "warm gratitude or encouragement",
+            "calm or respectful disagreement",
+            "polite personal boundary request",
+            "honest personal frustration",
+            "harsh personal insult or blame",
+            "social rejection or exclusion",
+          ]),
+        ]);
+        const parts: string[] = [];
+        if (sentiment) {
+          parts.push(`${sentiment.label} sentiment (${Math.round(sentiment.score * 100)}%)`);
+        }
+        if (tone) {
+          parts.push(`${tone.topLabel} (${Math.round(tone.topScore * 100)}%)`);
+        }
+        if (parts.length > 0) {
+          supportingAnalysis = parts.join(" · ");
+          void emitTelemetry({
+            category: "ai_request",
+            feature: "kindness_lab_analysis",
+            provider: "transformers",
+            latencyMs: performance.now() - t0,
+            success: true,
+          });
+        }
+      } catch {
+        // Non-fatal: continue cleanly without Transformers.js analysis
       }
-      geminiReason = failureMessage;
     }
 
-    // 2. Advanced Local AI Backup: WebLLM (never Transformers.js for generation!)
-    if (order.tryWebLLM && this.webllm.isReady()) {
+    // 2. Primary Generation Engine: WebLLM (local browser AI; Gemini is NOT used in Kindness Lab)
+    const wState = this.webllm.getState();
+    const webllmAllowed =
+      this.preferredProvider !== "basic" &&
+      !(this.preferredProvider === "transformers" && !this.autoSwitchEnabled);
+
+    let webllmFailureNotice: string | null = null;
+
+    if (webllmAllowed && this.webllm.isReady()) {
+      const prompt = [
+        "Carefully understand the specific situation, target, and emotion in the draft below.",
+        "Preserve the user's real meaning, positive tone, respectful disagreement, or personal boundary while crafting three genuinely distinct Friendly, Respectful, and Teacher/Team options.",
+        supportingAnalysis
+          ? KindSafetyEngine.wrapQuotedData("tone_analysis", supportingAnalysis)
+          : "",
+        KindSafetyEngine.wrapQuotedData("user_draft", draft.slice(0, 2000)),
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+
+      let timeoutId: ReturnType<typeof setTimeout> | null = null;
       try {
-        const gen = await this.webllm.generate({
-          systemInstruction: KINDNESS_LAB_SYSTEM_PROMPT,
-          messages: [{ role: "user", content: prompt }],
-          maxTokens: 480,
-          temperature: 0.6,
-        });
+        // Reset single-shot conversation history so previous inputs never affect new transformations
+        await this.webllm.resetConversation().catch(() => {});
+
+        const gen = await Promise.race([
+          this.webllm.generate({
+            systemInstruction: KINDNESS_LAB_SYSTEM_PROMPT,
+            messages: [{ role: "user", content: prompt }],
+            maxTokens: 480,
+            temperature: 0.45,
+          }),
+          new Promise<never>((_, reject) => {
+            timeoutId = setTimeout(() => {
+              this.webllm.stopGeneration();
+              reject(new Error("WebLLM generation timed out after 25 seconds."));
+            }, 25_000);
+          }),
+        ]);
+
         const parsed = KindSafetyEngine.extractJson<{
           friendly?: string;
           respectful?: string;
           professional?: string;
           explanation?: string;
+          alreadyConstructive?: boolean;
         }>(gen.text);
 
+        const validWebLLM = Boolean(
+          parsed?.friendly?.trim() &&
+            parsed?.respectful?.trim() &&
+            parsed?.professional?.trim()
+        );
+
         void emitTelemetry({
-          category: "ai_request",
+          category: validWebLLM ? "ai_request" : "ai_failure",
           feature: "kindness_lab",
           provider: "webllm",
           latencyMs: performance.now() - t0,
-          success: Boolean(parsed),
-          fallbackUsed: Boolean(geminiReason),
+          success: validWebLLM,
+          ...(validWebLLM ? {} : { errorCategory: "unexpected_response" }),
         });
 
-        if (parsed?.friendly && parsed?.respectful && parsed?.professional) {
-          const notice = this.buildFallbackExplanation(geminiReason, "webllm", true);
-          this.lastRouterNotice = notice ?? null;
+        if (validWebLLM && parsed) {
+          this.lastRouterNotice = null;
           this.notify();
           return {
-            originalText: draft,
-            friendly: KindSafetyEngine.filterOutput(parsed.friendly).text,
-            respectful: KindSafetyEngine.filterOutput(parsed.respectful).text,
-            professional: KindSafetyEngine.filterOutput(parsed.professional).text,
+            originalText: draft.trim(),
+            friendly: KindSafetyEngine.filterOutput(parsed.friendly!.trim()).text,
+            respectful: KindSafetyEngine.filterOutput(parsed.respectful!.trim()).text,
+            professional: KindSafetyEngine.filterOutput(parsed.professional!.trim()).text,
             explanation: KindSafetyEngine.filterOutput(
-              parsed.explanation ?? "These versions keep your core message while lowering tension."
+              parsed.explanation?.trim() ||
+                "These versions keep your core meaning while communicating with empathy and respect."
             ).text,
             providerKey: "webllm",
-            modeUsed: "WebLLM Local Backup",
-            fallbackNotice: notice,
+            modeUsed: "WebLLM — Local AI generation",
+            supportingAnalysis,
+            alreadyConstructive: Boolean(parsed.alreadyConstructive),
             isBasicFallback: false,
           };
         }
+
+        webllmFailureNotice =
+          "WebLLM returned an incomplete response format. Showing Smart Rules fallback instead.";
       } catch (err) {
+        const msg = err instanceof Error ? err.message : "WebLLM generation failed.";
+        webllmFailureNotice = `${msg} Showing Smart Rules fallback instead.`;
         void emitTelemetry({
           category: "ai_failure",
           feature: "kindness_lab",
@@ -1220,44 +1317,31 @@ export class KindBeanAIRouter {
           latencyMs: performance.now() - t0,
           success: false,
           errorCategory: "inference_error",
-          errorMessage: err instanceof Error ? err.message : "Rewrite WebLLM failed",
+          errorMessage: msg,
         });
+      } finally {
+        if (timeoutId !== null) clearTimeout(timeoutId);
       }
+    } else if (this.preferredProvider === "basic") {
+      webllmFailureNotice =
+        "Basic Mode is selected manually — showing Smart Rules fallback without running WebLLM.";
+    } else if (this.preferredProvider === "transformers" && !this.autoSwitchEnabled) {
+      webllmFailureNotice =
+        "Transformers.js provides tone/sentiment analysis only (not sentence rewriting). Load WebLLM and enable Auto-Switch in AI Control Centre for local AI generation — showing Smart Rules fallback.";
+    } else if (wState.status === "LOADING") {
+      webllmFailureNotice = `WebLLM is still loading (${wState.progress}%). Wait for loading to complete in AI Control Centre for local AI generation — showing Smart Rules fallback for now.`;
+    } else if (wState.status === "UNAVAILABLE") {
+      webllmFailureNotice = `WebLLM is unsupported on this browser (${wState.error ?? "WebGPU is unavailable"}). Check compatibility in AI Control Centre — showing Smart Rules fallback.`;
+    } else if (wState.status === "ERROR") {
+      webllmFailureNotice = `WebLLM model loading failed (${wState.error ?? "check browser storage or GPU memory"}). Open AI Control Centre to retry or choose a smaller model — showing Smart Rules fallback.`;
+    } else {
+      webllmFailureNotice =
+        "WebLLM local model is not loaded yet. Load a local model through AI Control Centre for WebLLM generation — showing Smart Rules fallback for now.";
     }
 
-    // If user preferred WebLLM and it wasn't ready, try Gemini when autoSwitchEnabled
-    if (order.tryGemini && this.preferredProvider === "webllm") {
-      const { parsed, failureMessage } = await this.runGeminiJson<{
-        friendly?: string;
-        respectful?: string;
-        professional?: string;
-        explanation?: string;
-      }>("kindness_lab", KINDNESS_LAB_SYSTEM_PROMPT, prompt, t0);
-      if (parsed?.friendly && parsed?.respectful && parsed?.professional) {
-        return {
-          originalText: draft,
-          friendly: KindSafetyEngine.filterOutput(parsed.friendly).text,
-          respectful: KindSafetyEngine.filterOutput(parsed.respectful).text,
-          professional: KindSafetyEngine.filterOutput(parsed.professional).text,
-          explanation: KindSafetyEngine.filterOutput(
-            parsed.explanation ?? "These versions keep your core message while lowering tension."
-          ).text,
-          providerKey: "gemini",
-          modeUsed: "Google Gemini (Fallback)",
-          fallbackNotice: "WebLLM is not loaded yet — switched automatically to Google Gemini.",
-          isBasicFallback: false,
-        };
-      }
-      geminiReason = failureMessage;
-    }
-
-    // 3. Honest Built-in Smart Rules
-    const basic = runBasicKindnessRewrite(draft);
-    const notice =
-      this.preferredProvider === "transformers" && !this.autoSwitchEnabled
-        ? "Transformers.js is a classification model and does not rewrite sentences. Showing Built-in Smart Rules."
-        : this.buildFallbackExplanation(geminiReason, "basic", true);
-    this.lastRouterNotice = notice ?? null;
+    // 3. Last-resort fallback: Honest Context-Aware Smart Rules (never pretend AI generated it)
+    const basic = runBasicKindnessRewrite(draft, { supportingAnalysis });
+    this.lastRouterNotice = webllmFailureNotice;
     this.notify();
 
     void emitTelemetry({
@@ -1266,7 +1350,7 @@ export class KindBeanAIRouter {
       provider: "basic",
       latencyMs: performance.now() - t0,
       success: true,
-      fallbackUsed: Boolean(geminiReason),
+      fallbackUsed: true,
     });
 
     return {
@@ -1276,8 +1360,10 @@ export class KindBeanAIRouter {
       professional: basic.professional,
       explanation: basic.explanation,
       providerKey: "basic",
-      modeUsed: "Built-in Non-AI Smart Rules",
-      fallbackNotice: notice,
+      modeUsed: "Smart Rules — Basic fallback response",
+      supportingAnalysis,
+      alreadyConstructive: basic.alreadyConstructive,
+      fallbackNotice: webllmFailureNotice,
       isBasicFallback: true,
     };
   }
@@ -1475,27 +1561,50 @@ export class KindBeanAIRouter {
   }
 
   async analyseClaim(claim: string): Promise<UnifiedTruthCheckOutput> {
-    if (!claim.trim()) {
+    const trimmed = claim.trim();
+    const nowIso = new Date().toISOString();
+
+    if (!trimmed) {
       return {
+        verdict: "UNVERIFIED",
+        verdictSummary: "No statement was entered.",
         claimCategory: "Input Needed",
+        searchQueryUsed: "",
+        whatSourcesSay: "No external sources queried.",
+        analysisConclusion: "Enter a statement, headline, or claim so TruthCheck can search trustworthy sources.",
+        conflictingSourcesNote: null,
         availableEvidence: "No statement was entered.",
-        missingEvidence: ["Enter a statement or rumor to evaluate."],
+        missingEvidence: ["Enter a statement or claim to evaluate."],
         uncertainty: "Cannot evaluate an empty claim.",
-        explanation: "Type or paste a claim first so TruthCheck can examine what proof is missing.",
+        explanation: "Type or paste a claim first so TruthCheck can check real web evidence.",
+        sources: [],
+        independentSourceCount: 0,
+        providerStatuses: [],
+        checkedAt: nowIso,
         providerKey: "basic",
         modeUsed: "Input Validation",
         isBasicFallback: true,
       };
     }
 
-    const safety = KindSafetyEngine.evaluateInput(claim);
+    const safety = KindSafetyEngine.evaluateInput(trimmed);
     if (!safety.allowedToGenerate) {
       return {
+        verdict: "UNVERIFIED",
+        verdictSummary: "TruthCheck paused checking this input for safety.",
         claimCategory: "Paused by Safety Check",
+        searchQueryUsed: "",
+        whatSourcesSay: "No external sources queried.",
+        analysisConclusion: safety.supportMessage ?? "Please talk to a trusted adult.",
+        conflictingSourcesNote: null,
         availableEvidence: "None evaluated.",
         missingEvidence: ["Safety review required."],
         uncertainty: safety.supportMessage ?? "Please talk to a trusted adult.",
         explanation: "KindBean paused checking this input for safety.",
+        sources: [],
+        independentSourceCount: 0,
+        providerStatuses: [],
+        checkedAt: nowIso,
         providerKey: "safety",
         modeUsed: "KindSafety Engine",
         isBasicFallback: true,
@@ -1503,190 +1612,131 @@ export class KindBeanAIRouter {
     }
 
     const t0 = performance.now();
-    const order = this.getEffectiveProviderOrder("classification");
-    let geminiReason: string | null = null;
 
-    // 1. Primary AI: Google Gemini
-    if (
-      order.tryGemini &&
-      this.preferredProvider !== "webllm" &&
-      this.preferredProvider !== "transformers"
-    ) {
-      const prompt = KindSafetyEngine.wrapQuotedData("user_claim", claim);
-      const { parsed, failureMessage } = await this.runGeminiJson<{
+    try {
+      const response = await fetch("/api/truthcheck/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ claim: trimmed }),
+        signal: AbortSignal.timeout(15_000),
+      });
+
+      const payload = (await response.json().catch(() => ({}))) as {
+        error?: string;
+        verdict?: TruthCheckVerdict;
+        verdictSummary?: string;
         claimCategory?: string;
-        availableEvidence?: string;
+        searchQueryUsed?: string;
+        whatSourcesSay?: string;
+        analysisConclusion?: string;
+        conflictingSourcesNote?: string | null;
         missingEvidence?: string[];
         uncertainty?: string;
-        explanation?: string;
-      }>("truthcheck", TRUTHCHECK_SYSTEM_PROMPT, prompt, t0);
+        sources?: TruthCheckSourceItem[];
+        independentSourceCount?: number;
+        providerStatuses?: TruthCheckProviderStatus[];
+        checkedAt?: string;
+        expiresAt?: string;
+        cacheHit?: boolean;
+        isTimeSensitive?: boolean;
+        searchServiceUnavailable?: boolean;
+      };
 
-      if (parsed?.claimCategory && parsed?.explanation) {
-        this.lastRouterNotice = null;
-        this.notify();
-        return {
-          claimCategory: parsed.claimCategory,
-          availableEvidence:
-            parsed.availableEvidence ?? "No primary source included in the claim.",
-          missingEvidence: parsed.missingEvidence ?? [
-            "Primary source, date, and corroborating references.",
-          ],
-          uncertainty:
-            parsed.uncertainty ??
-            "Unverified — AI models without live primary sources cannot verify breaking claims.",
-          explanation: KindSafetyEngine.filterOutput(parsed.explanation).text,
-          providerKey: "gemini",
-          modeUsed: "Google Gemini (Primary)",
-          isBasicFallback: false,
-        };
+      if (!response.ok || !payload.verdict) {
+        throw new Error(payload.error || `Search verification returned HTTP ${response.status}.`);
       }
-      geminiReason = failureMessage;
+
+      const sources = Array.isArray(payload.sources) ? payload.sources : [];
+      const providerStatuses = Array.isArray(payload.providerStatuses)
+        ? payload.providerStatuses
+        : [];
+
+      const quotaWarning = providerStatuses.find((p) => p.status === "quota_exceeded");
+      const fallbackNotice = payload.searchServiceUnavailable
+        ? "External search providers could not be reached right now. No sources were invented; verdict remains Unverified."
+        : quotaWarning
+        ? `${quotaWarning.name} quota was temporarily reached; KindBean checked remaining available public sources.`
+        : undefined;
+
+      this.lastRouterNotice = fallbackNotice ?? null;
+      this.notify();
+
+      return {
+        verdict: payload.verdict,
+        verdictSummary: payload.verdictSummary ?? "Evidence review complete.",
+        claimCategory: payload.claimCategory ?? "Evidence Review",
+        searchQueryUsed: payload.searchQueryUsed ?? trimmed.slice(0, 120),
+        whatSourcesSay:
+          payload.whatSourcesSay ?? "No source text returned.",
+        analysisConclusion:
+          payload.analysisConclusion ?? "See retrieved sources below.",
+        conflictingSourcesNote: payload.conflictingSourcesNote ?? null,
+        availableEvidence: payload.whatSourcesSay ?? "See retrieved sources.",
+        missingEvidence: Array.isArray(payload.missingEvidence)
+          ? payload.missingEvidence
+          : [],
+        uncertainty:
+          payload.uncertainty ??
+          "Check source dates and primary institutions for complete context.",
+        explanation:
+          payload.analysisConclusion ??
+          payload.verdictSummary ??
+          "Evaluated against retrieved external evidence.",
+        sources,
+        independentSourceCount: payload.independentSourceCount ?? 0,
+        providerStatuses,
+        checkedAt: payload.checkedAt ?? nowIso,
+        expiresAt: payload.expiresAt,
+        cacheHit: Boolean(payload.cacheHit),
+        isTimeSensitive: Boolean(payload.isTimeSensitive),
+        searchServiceUnavailable: Boolean(payload.searchServiceUnavailable),
+        providerKey: "basic",
+        modeUsed: sources.some((s) => s.originProvider === "google_fact_check")
+          ? "Live Web & Google Fact Check Evidence"
+          : "Live Authoritative Web Search Evidence",
+        fallbackNotice,
+        isBasicFallback: Boolean(payload.searchServiceUnavailable),
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "TruthCheck search service unavailable.";
+      const basic = runBasicTruthCheck(trimmed);
+      const notice = `${msg} Showing offline critical-thinking guidance instead of inventing sources.`;
+      this.lastRouterNotice = notice;
+      this.notify();
+
+      void emitTelemetry({
+        category: "ai_failure",
+        feature: "truthcheck",
+        provider: "web-search",
+        latencyMs: performance.now() - t0,
+        success: false,
+        errorCategory: "network_error",
+        errorMessage: msg,
+      });
+
+      return {
+        verdict: "UNVERIFIED",
+        verdictSummary: "Live search could not be completed; claim remains Unverified.",
+        claimCategory: "Search Unavailable — Offline Helper",
+        searchQueryUsed: "",
+        whatSourcesSay: "No live web sources could be reached because the verification endpoint was unavailable.",
+        analysisConclusion: basic.cautionNote,
+        conflictingSourcesNote: null,
+        availableEvidence: "No live sources retrieved (offline or temporary server error).",
+        missingEvidence: basic.missingEvidence,
+        uncertainty: basic.cautionNote,
+        explanation: `${basic.factualClaims.join(" ")} ${basic.verificationSteps[0] ?? ""}`.trim(),
+        sources: [],
+        independentSourceCount: 0,
+        providerStatuses: [],
+        checkedAt: nowIso,
+        searchServiceUnavailable: true,
+        providerKey: "basic",
+        modeUsed: "Built-in Non-AI Helper (Offline)",
+        fallbackNotice: notice,
+        isBasicFallback: true,
+      };
     }
-
-    // 2. Transformers.js claim-type classification backup
-    let claimHint = "";
-    if (order.tryTransformers && this.transformers.isReady()) {
-      const res = await this.transformers.classifyLabels(claim, [
-        "verifiable factual statement",
-        "personal opinion or judgment",
-        "unverified social media rumor",
-      ]);
-      if (res) {
-        claimHint = `${res.topLabel} (${Math.round(res.topScore * 100)}%)`;
-      }
-    }
-
-    // 3. WebLLM local backup
-    if (order.tryWebLLM && this.webllm.isReady() && this.preferredProvider !== "transformers") {
-      try {
-        const prompt = `${KindSafetyEngine.wrapQuotedData("user_claim", claim)}\n${
-          claimHint ? `Local classifier hint: ${claimHint}` : ""
-        }`;
-        const gen = await this.webllm.generate({
-          systemInstruction: TRUTHCHECK_SYSTEM_PROMPT,
-          messages: [{ role: "user", content: prompt }],
-          maxTokens: 480,
-          temperature: 0.25,
-        });
-        const parsed = KindSafetyEngine.extractJson<{
-          claimCategory?: string;
-          availableEvidence?: string;
-          missingEvidence?: string[];
-          uncertainty?: string;
-          explanation?: string;
-        }>(gen.text);
-
-        void emitTelemetry({
-          category: "ai_request",
-          feature: "truthcheck",
-          provider: "webllm",
-          latencyMs: performance.now() - t0,
-          success: Boolean(parsed),
-          fallbackUsed: Boolean(geminiReason),
-        });
-
-        if (parsed?.claimCategory && parsed?.explanation) {
-          const notice = this.buildFallbackExplanation(geminiReason, "webllm", true);
-          this.lastRouterNotice = notice ?? null;
-          this.notify();
-          return {
-            claimCategory: parsed.claimCategory,
-            availableEvidence:
-              parsed.availableEvidence ?? "No primary source included in the claim.",
-            missingEvidence: parsed.missingEvidence ?? [
-              "Primary source, date, and corroborating references.",
-            ],
-            uncertainty:
-              parsed.uncertainty ??
-              "Unverified — offline and local AI models cannot check live news.",
-            explanation: KindSafetyEngine.filterOutput(parsed.explanation).text,
-            providerKey: "webllm",
-            modeUsed: "WebLLM Local Backup",
-            fallbackNotice: notice,
-            isBasicFallback: false,
-          };
-        }
-      } catch (err) {
-        void emitTelemetry({
-          category: "ai_failure",
-          feature: "truthcheck",
-          provider: "webllm",
-          success: false,
-          errorCategory: "inference_error",
-          errorMessage: err instanceof Error ? err.message : "TruthCheck WebLLM failed",
-        });
-      }
-    }
-
-    // If preferredProvider was webllm (or transformers unloaded) with autoSwitchEnabled ON, try Gemini
-    if (
-      order.tryGemini &&
-      (this.preferredProvider === "webllm" ||
-        (this.preferredProvider === "transformers" && !claimHint))
-    ) {
-      const prompt = KindSafetyEngine.wrapQuotedData("user_claim", claim);
-      const { parsed, failureMessage } = await this.runGeminiJson<{
-        claimCategory?: string;
-        availableEvidence?: string;
-        missingEvidence?: string[];
-        uncertainty?: string;
-        explanation?: string;
-      }>("truthcheck", TRUTHCHECK_SYSTEM_PROMPT, prompt, t0);
-
-      if (parsed?.claimCategory && parsed?.explanation) {
-        const notice =
-          this.preferredProvider === "transformers"
-            ? "Transformers.js is not loaded yet — switched to Google Gemini."
-            : "WebLLM is not loaded yet — switched to Google Gemini.";
-        this.lastRouterNotice = notice;
-        this.notify();
-        return {
-          claimCategory: parsed.claimCategory,
-          availableEvidence:
-            parsed.availableEvidence ?? "No primary source included in the claim.",
-          missingEvidence: parsed.missingEvidence ?? [
-            "Primary source, date, and corroborating references.",
-          ],
-          uncertainty:
-            parsed.uncertainty ??
-            "Unverified — AI models without live primary sources cannot verify breaking claims.",
-          explanation: KindSafetyEngine.filterOutput(parsed.explanation).text,
-          providerKey: "gemini",
-          modeUsed: "Google Gemini (Fallback)",
-          fallbackNotice: notice,
-          isBasicFallback: false,
-        };
-      }
-      geminiReason = failureMessage;
-    }
-
-    // 4. Transformers.js + Smart Rules OR Built-in Non-AI Smart Rules
-    const basic = runBasicTruthCheck(claim);
-    const chosen: ActiveProviderKey = claimHint ? "transformers" : "basic";
-    const notice = this.buildFallbackExplanation(geminiReason, chosen, false);
-    this.lastRouterNotice = notice ?? null;
-    this.notify();
-
-    void emitTelemetry({
-      category: "ai_request",
-      feature: "truthcheck",
-      provider: chosen,
-      latencyMs: performance.now() - t0,
-      success: true,
-      fallbackUsed: Boolean(geminiReason),
-    });
-
-    return {
-      claimCategory: claimHint ? `Classified: ${claimHint}` : "Unverified Claim",
-      availableEvidence: "No verified source link or primary data was provided in the text.",
-      missingEvidence: basic.missingEvidence,
-      uncertainty: basic.cautionNote,
-      explanation: `Facts separated: ${basic.factualClaims.join(" ")} | Opinions separated: ${basic.opinionsDetected.join(" ")}`,
-      providerKey: chosen,
-      modeUsed: claimHint ? "Transformers.js + Smart Rules" : "Built-in Non-AI Helper",
-      fallbackNotice: notice,
-      isBasicFallback: !claimHint,
-    };
   }
 
   async generateStory(topic: string): Promise<UnifiedStoryOutput> {

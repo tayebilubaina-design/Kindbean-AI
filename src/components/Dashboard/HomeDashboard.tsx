@@ -1,12 +1,15 @@
 import React, { useEffect, useState } from "react";
 import {
+  Activity,
   ArrowRight,
   Award,
   BadgeCheck,
+  BookOpen,
   BookOpenCheck,
   CheckCircle2,
   FileCheck2,
   MessageCircleHeart,
+  SearchCheck,
   Sparkles,
 } from "lucide-react";
 import { useAppSession } from "../../context/AppSessionContext";
@@ -15,6 +18,7 @@ import {
   KINDNESS_CHALLENGES,
   getTodaysQuote,
 } from "../../services/kindBeanContent";
+import { KindnessLabStudio } from "../KindnessLab/KindnessLabStudio";
 
 export function HomeDashboard() {
   const {
@@ -27,17 +31,12 @@ export function HomeDashboard() {
     completeChallenge,
   } = useAppSession();
 
-  const [mascotFailed, setMascotFailed] = useState(false);
   const [readCountdown, setReadCountdown] = useState(5);
   const [mountTime] = useState(() => Date.now());
   const [readStatus, setReadStatus] = useState<string | null>(null);
   const [challengeStatus, setChallengeStatus] = useState<string | null>(null);
 
   const isPink = theme === "pink-hero";
-  const mascotSrc = isPink
-    ? "/src/assets/images/kindbean_mascot_pink_1796389348514.jpg"
-    : "/src/assets/images/kindbean_mascot_blue_1796389348552.jpg";
-
   const todayStr = new Date().toISOString().slice(0, 10);
   const alreadyReadToday = lastReadDate === todayStr;
 
@@ -109,85 +108,85 @@ export function HomeDashboard() {
 
   const progressFill = isPink ? "bg-pink-600" : "bg-sky-600";
 
-  const mainCards = [
+  const otherFeatures = [
     {
-      title: "VERIFY & EARN",
+      title: "Verify & Earn",
       description: "Type a positive message for +10 points, or get negative sentences corrected.",
-      buttonLabel: "Verify & Earn",
+      buttonLabel: "Open Verify & Earn",
       icon: BadgeCheck,
       target: "verify-earn" as const,
     },
     {
-      title: "EMPATHYBOT",
-      description: "Find kinder ways to communicate.",
+      title: "KindScan",
+      description: "Analyse tone and context in tricky messages before replying.",
+      buttonLabel: "Open KindScan",
+      icon: SearchCheck,
+      target: "kindscan" as const,
+    },
+    {
+      title: "EmpathyBot",
+      description: "Practice thoughtful, respectful conversations with gentle guidance.",
       buttonLabel: "Chat with EmpathyBot",
       icon: MessageCircleHeart,
       target: "empathybot" as const,
     },
     {
-      title: "TRUTHCHECK",
-      description: "Think before you share. Explore information carefully.",
+      title: "TruthCheck",
+      description: "Think before you share. Separate facts, opinions, and missing proof.",
       buttonLabel: "Check a Claim",
       icon: FileCheck2,
       target: "truthcheck" as const,
     },
     {
-      title: "REWARDS & BADGES",
+      title: "Kind Stories",
+      description: "Read relatable digital citizenship stories and reflection prompts.",
+      buttonLabel: "Read Kind Stories",
+      icon: BookOpen,
+      target: "kind-stories" as const,
+    },
+    {
+      title: "Rewards & Badges",
       description: "Unlock badges, read daily quotes, and complete kindness challenges.",
       buttonLabel: "Open Rewards",
       icon: Award,
       target: "rewards" as const,
     },
+    {
+      title: "My Activity",
+      description: "Review your recent KindBean actions and earned kindness points.",
+      buttonLabel: "View Activity",
+      icon: Activity,
+      target: "activity" as const,
+    },
   ];
 
   return (
     <div className="space-y-8">
-      {/* Welcome Banner */}
-      <section
-        className={`flex flex-col justify-between gap-6 rounded-3xl border bg-white p-6 shadow-xs sm:flex-row sm:items-center sm:p-8 ${
-          isPink ? "border-pink-100" : "border-sky-100"
-        }`}
-      >
-        <div className="flex items-center gap-5">
-          {!mascotFailed ? (
-            <img
-              src={mascotSrc}
-              alt="KindBean Mascot"
-              referrerPolicy="no-referrer"
-              onError={() => setMascotFailed(true)}
-              className="h-20 w-20 shrink-0 rounded-2xl border border-slate-200 object-cover shadow-xs"
-            />
-          ) : (
-            <div
-              className={`flex h-20 w-20 shrink-0 items-center justify-center rounded-2xl border border-slate-200 font-display text-2xl font-bold ${accentIconBg}`}
-            >
-              KB
-            </div>
-          )}
+      {/* Flagship Main Feature at the very top of the dashboard */}
+      <KindnessLabStudio variant="flagship" />
+
+      {/* Seven Additional KindBean Features Organized Below */}
+      <section aria-label="More KindBean tools and features" className="space-y-4">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
           <div>
-            <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
-              Welcome to KindBean!
-            </h1>
-            <p className="mt-1.5 text-sm text-slate-600 sm:text-base">
-              Your little companion for a kinder digital world.
+            <h2 className="font-display text-lg font-bold tracking-tight text-slate-900">
+              Explore More KindBean Tools
+            </h2>
+            <p className="text-xs text-slate-600">
+              All seven companion tools for tone awareness, empathy, fact-checking, stories, and rewards.
             </p>
           </div>
+          <button
+            type="button"
+            onClick={() => setActivePage("ai-control-centre")}
+            className="text-xs font-semibold text-slate-600 hover:text-slate-900"
+          >
+            AI Control Centre &rarr;
+          </button>
         </div>
 
-        <div className="flex items-center gap-4 border-t border-slate-100 pt-4 sm:border-t-0 sm:pt-0">
-          <div className="text-left sm:text-right">
-            <div className="text-xs font-medium text-slate-500">Kindness Points</div>
-            <div className="font-display text-3xl font-bold text-slate-900 tabular-nums">
-              {points}
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Four Main Feature Cards */}
-      <section aria-label="Main KindBean tools">
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          {mainCards.map((card) => {
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+          {otherFeatures.map((card) => {
             const Icon = card.icon;
             return (
               <div
@@ -196,13 +195,13 @@ export function HomeDashboard() {
               >
                 <div>
                   <div
-                    className={`inline-flex h-11 w-11 items-center justify-center rounded-xl border ${accentIconBg}`}
+                    className={`inline-flex h-10 w-10 items-center justify-center rounded-xl border ${accentIconBg}`}
                   >
                     <Icon className="h-5 w-5" />
                   </div>
-                  <h2 className="mt-4 font-display text-base font-bold tracking-tight text-slate-900">
+                  <h3 className="mt-3.5 font-display text-base font-bold tracking-tight text-slate-900">
                     {card.title}
-                  </h2>
+                  </h3>
                   <p className="mt-1.5 text-sm leading-relaxed text-slate-600">
                     {card.description}
                   </p>
@@ -211,10 +210,10 @@ export function HomeDashboard() {
                 <button
                   type="button"
                   onClick={() => setActivePage(card.target)}
-                  className={`mt-5 inline-flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${primaryBtnClass}`}
+                  className={`mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${primaryBtnClass}`}
                 >
                   <span>{card.buttonLabel}</span>
-                  <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
+                  <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" />
                 </button>
               </div>
             );
@@ -323,8 +322,8 @@ export function HomeDashboard() {
 
             {recentActivity.length === 0 ? (
               <p className="mt-4 text-sm text-slate-500">
-                Try checking a message in Verify &amp; Earn or reading today&apos;s quote to see
-                your personal progress here.
+                Try transforming a message above or checking Verify &amp; Earn to see your personal
+                progress here.
               </p>
             ) : (
               <ul className="mt-3 divide-y divide-slate-100">
@@ -343,7 +342,7 @@ export function HomeDashboard() {
             onClick={() => setActivePage("kindness-lab")}
             className="mt-4 w-full rounded-xl border border-slate-200 bg-slate-50 px-4 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100"
           >
-            Open Kindness Transformation Lab
+            Open Full Kindness Transformation Lab
           </button>
         </div>
       </section>

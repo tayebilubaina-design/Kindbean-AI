@@ -180,96 +180,300 @@ export function runBasicChatFallback(userMessage: string): string {
   ].join("\n\n");
 }
 
-export function runBasicKindnessRewrite(input: string): KindnessLabResult {
-  const cleaned = input.trim().replace(/\s+/g, " ");
-  const lower = cleaned.toLowerCase();
-  const bucket = detectContextBucket(lower);
-  const { softenedClause, replacedWords, hadShouting } = rewriteDraftClause(cleaned);
-  const topicExtract = extractCleanTopic(cleaned);
+function cleanSubjectFragment(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^[.,;:!?\s]+|[.,;:!?\s]+$/g, "")
+    .replace(/\b(really|very|so|totally|completely|just|always|never)\b/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
 
-  // Extract a short focus phrase from the user's own words so every rewrite reflects what they typed
+function preserveTargetPronounOrNoun(rawTarget: string): string {
+  const cleaned = cleanSubjectFragment(rawTarget);
+  if (!cleaned) return "this";
+  if (cleaned.length > 90) {
+    return `${cleaned.slice(0, 87).replace(/\s+\S*$/, "")}...`;
+  }
+  return cleaned;
+}
+
+function summarizeLongClause(text: string, maxLen = 180): string {
+  const normalized = text.trim().replace(/\s+/g, " ");
+  if (normalized.length <= maxLen) return normalized;
+  const sliced = normalized.slice(0, maxLen).replace(/\s+\S*$/, "").trim();
+  return ensureSentenceEnding(sliced);
+}
+
+export function runBasicKindnessRewrite(
+  input: string,
+  options?: { supportingAnalysis?: string }
+): KindnessLabResult & { alreadyConstructive?: boolean } {
+  const cleaned = input.trim().replace(/\s+/g, " ");
+  const isVeryLong = cleaned.length > 260;
+  const lower = cleaned.toLowerCase();
+  const { softenedClause, replacedWords, hadShouting } = rewriteDraftClause(cleaned);
+  const compactSoftened = summarizeLongClause(softenedClause, 180);
+  const bucket = detectContextBucket(lower);
+  const topicExtract = extractCleanTopic(cleaned);
   const focusWords = topicExtract
-    .replace(/^(i|you|we|they|he|she|it|this|that)\s+/i, "")
+    .replace(
+      /^(?:i'm|i\s+am|you're|you\s+are|we're|we\s+are|i|you|we|they|he|she|it|this|that)\s+(?:(?:am|are|is|was|were)\s+)?(?:(?:really|very|so|super|pretty)\s+)?/i,
+      ""
+    )
+    .replace(/^(?:annoyed|upset|frustrated|mad|angry)\s+(?:because|that|about|with)\s+(?:you\s+(?:kept|are|always|never)\s+)?/i, "")
     .split(/\s+/)
     .slice(0, 9)
     .join(" ");
-  const topicSnippet = focusWords.length >= 4 ? focusWords : cleaned.slice(0, 60);
+  const topicSnippet =
+    focusWords.length >= 4 && !/^(?:talking|complaining|arguing)\b/i.test(focusWords)
+      ? focusWords.slice(0, 80)
+      : bucket === "project"
+      ? "our project work"
+      : cleaned.slice(0, 60);
 
   let friendly: string;
   let respectful: string;
   let professional: string;
   let explanation: string;
+  let alreadyConstructive = false;
 
-  if (bucket === "question_help") {
+  // 1. Personal worth insults targeting someone (e.g., "You are useless.", "You're stupid.")
+  const worthInsultMatch = cleaned.match(
+    /\b(?:you\s+are|you're|u\s+r)\s+(?:so\s+|really\s+|completely\s+|totally\s+|a\s+|an\s+)?(useless|worthless|pathetic|stupid|dumb|idiot|moron|loser|lazy|trash|garbage|awful|terrible|horrible|worst|annoying|weirdo|freak|failure|bad\s+at\s+[^.!?]+)(?:[.!?]*)$/i
+  );
+
+  // 2. All-or-nothing capability blame (e.g., "You cannot do anything correctly.", "You never do anything right.")
+  const capabilityBlameMatch = cleaned.match(
+    /\b(?:you\s+(?:can't|cannot|never|don't|do\s+not)\s+(?:do\s+anything|get\s+anything|do\s+it|handle\s+anything|help)(?:\s+(?:correctly|right|properly|well))?)\b/i
+  );
+
+  // 3. Social rejection / exclusion (e.g., "Nobody wants to work with you.", "Nobody likes you.")
+  const exclusionPhraseMatch = cleaned.match(
+    /\b(?:nobody|no\s+one|everyone)\s+(wants\s+to\s+(?:work|sit|play|talk|hang\s+out|partner)\s+with\s+you|likes\s+you|cares\s+about\s+(?:you|your\s+[^.!?]+)|asked\s+you)\b/i
+  );
+
+  // 4. Harsh dislike / hatred of someone's idea, work, or self (e.g., "I hate your ideas.")
+  const hateTargetMatch = cleaned.match(
+    /\b(?:i\s+(?:really\s+)?(?:hate|can't\s+stand|cannot\s+stand|despise|dislike))\s+([^.!?]+)/i
+  );
+
+  // 5. Polite vs sharp boundary / space request (e.g., "Please leave me alone.", "Stop bothering me.")
+  const politeBoundaryMatch =
+    /\bplease\b/i.test(lower) &&
+    /\b(leave\s+me\s+alone|give\s+me\s+(?:some\s+)?space|let\s+me\s+be|stop\s+(?:texting|messaging|bothering)\s+me)\b/i.test(
+      lower
+    );
+  const harshBoundaryMatch = /\b(leave\s+me\s+alone|shut\s+up|stop\s+bothering\s+me|get\s+lost|go\s+away|don't\s+talk\s+to\s+me|do\s+not\s+talk\s+to\s+me)\b/i.test(
+    lower
+  );
+
+  // 6. Emotion / frustration expression (e.g., "I am frustrated with this situation.")
+  const frustrationMatch = cleaned.match(
+    /\b(?:i\s+am|i'm)\s+(?:so\s+|really\s+|getting\s+)?(frustrated|upset|stressed|annoyed|mad|angry|overwhelmed)(?:\s+(?:with|about|at|by)\s+([^.!?]+))?/i
+  );
+
+  // 7. Respectful disagreement (e.g., "I disagree with your opinion.")
+  const disagreeMatch = cleaned.match(
+    /\b(?:i\s+(?:respectfully\s+)?disagree(?:\s+with\s+([^.!?]+))?|i\s+don't\s+agree(?:\s+with\s+([^.!?]+))?)\b/i
+  );
+
+  // 8. Gratitude / appreciation (e.g., "Thank you for helping me.")
+  const gratitudeMatch = cleaned.match(
+    /\b(?:thank\s+you|thanks)(?:\s+(?:so\s+much|a\s+lot))?(?:\s+for\s+([^.!?]+))?/i
+  );
+
+  if (worthInsultMatch) {
+    const label = worthInsultMatch[1].toLowerCase();
+    friendly =
+      "Hey, I'm feeling pretty stressed about getting this finished—could we team up and tackle the tough parts together?";
+    respectful =
+      "I'm frustrated with how things are going right now, and I want to focus on solving the problem together rather than putting anyone down.";
+    professional =
+      "I'm concerned about our current progress. Could we review what still needs attention and clarify how we can each contribute?";
+    explanation = `Replaces a harsh personal label ("${label}") with honest expression about the task and invites teamwork instead of attacking someone's worth.`;
+  } else if (capabilityBlameMatch) {
+    friendly =
+      "Hey, something isn't clicking here yet—want to slow down and work through this step together?";
+    respectful =
+      "I know we're both trying to get this right; instead of focusing on what went wrong, let's look at one specific thing we can fix next.";
+    professional =
+      "A few details didn't turn out as planned yet. Could we review the specific step that needs adjustment and solve it together?";
+    explanation =
+      'Turns sweeping "all-or-nothing" blame into calm, specific support so the other person hears what needs fixing instead of feeling discouraged.';
+  } else if (exclusionPhraseMatch) {
+    const detail = exclusionPhraseMatch[1].toLowerCase();
+    const isWork = /\bwork|partner\b/.test(detail);
+    friendly = isWork
+      ? "Things have felt a little tense in our group lately—can we reset and figure out a fair way to work together?"
+      : "Things have felt awkward lately, and I want to make sure we treat everyone kindly even when we disagree.";
+    respectful = isWork
+      ? "We've been having trouble coordinating as a team, so let's talk calmly about roles and listen to each other's ideas."
+      : "Even when a group disagrees, nobody should feel singled out—let's keep our conversation respectful and fair.";
+    professional = isWork
+      ? "Our team needs clearer communication right now. Let's align on expectations and responsibilities so everyone can contribute productively."
+      : "Let's keep our group interactions constructive and inclusive so everyone feels respected.";
+    explanation = `Replaces broad social rejection ("${cleaned.slice(0, 60)}") with constructive feedback about teamwork and respect instead of isolating someone.`;
+  } else if (hateTargetMatch) {
+    const rawTarget = hateTargetMatch[1].trim();
+    const targetLower = rawTarget.toLowerCase();
+    if (/\b(your\s+idea|your\s+ideas|that\s+idea|this\s+idea|your\s+plan)\b/.test(targetLower)) {
+      const targetNoun = preserveTargetPronounOrNoun(rawTarget);
+      friendly = `I'm not sure ${targetNoun} fit what we need yet—could we brainstorm a couple of fresh options together?`;
+      respectful = `I see things differently from ${targetNoun}, and I'd love to share another approach while still respecting your input.`;
+      professional = `I have some reservations about ${targetNoun}. Could we revisit our main goal and compare a few alternative directions?`;
+      explanation = `Turns harsh rejection ("${cleaned.slice(0, 60)}") into respectful creative disagreement that keeps your point while encouraging collaboration.`;
+    } else if (/^you\b/.test(targetLower)) {
+      friendly =
+        "I'm really upset about what happened between us earlier—can we take a breather and talk calmly later?";
+      respectful =
+        "I'm feeling deeply frustrated with how things went between us, and I'd like to talk it through respectfully once things cool down.";
+      professional =
+        "There is tension between us right now that needs calm communication. Let's pause and revisit this respectfully.";
+      explanation =
+        'Shifts a hurtful personal statement ("I hate you") into an honest expression of upset feelings while opening the door to calm resolution.';
+    } else {
+      const targetNoun = preserveTargetPronounOrNoun(rawTarget);
+      friendly = `Honestly, ${targetNoun} feels pretty tough right now—want to figure out a better way to handle it?`;
+      respectful = `I'm having a hard time with ${targetNoun} at the moment and would appreciate finding a constructive way forward.`;
+      professional = `I am finding ${targetNoun} challenging right now; could we look at practical ways to improve how we approach it?`;
+      explanation = `Softens strong hatred toward "${targetNoun}" into calm, constructive wording that focuses on solving the challenge.`;
+    }
+  } else if (politeBoundaryMatch) {
+    alreadyConstructive = true;
+    friendly =
+      "Hey, thanks for understanding—I need a little quiet time to myself right now, and we can catch up later!";
+    respectful =
+      "Please leave me alone for a little while—I appreciate you giving me some quiet space to recharge.";
+    professional =
+      "Thank you for understanding that I need some quiet time to focus right now. Let's reconnect when I'm ready.";
+    explanation =
+      'Your message ("Please leave me alone.") already sets a reasonable, polite personal boundary. These versions preserve your exact boundary clearly while adding calm reassurance.';
+  } else if (harshBoundaryMatch) {
+    friendly =
+      "Hey, my head feels overloaded right now—could we take a quick quiet break and chat in a few minutes?";
+    respectful =
+      "I'm feeling overwhelmed at the moment, so I need a few quiet minutes to myself before continuing this conversation.";
+    professional =
+      "Excuse me, I need a short period of quiet time to focus right now. Let's revisit this conversation respectfully later.";
+    explanation =
+      "Converts a sharp pushback into a calm personal boundary that protects your space without escalating conflict.";
+  } else if (frustrationMatch) {
+    const feeling = frustrationMatch[1].toLowerCase();
+    const subject = frustrationMatch[2]
+      ? preserveTargetPronounOrNoun(frustrationMatch[2])
+      : "what's happening right now";
+    friendly = `Hey, I'm feeling pretty ${feeling} about ${subject}—could we take a breath and talk through our next step?`;
+    respectful = `I'm feeling ${feeling} with ${subject} at the moment, and I'd appreciate working together calmly to sort it out.`;
+    professional = `I'm currently feeling ${feeling} regarding ${subject}. Could we review the issue together and agree on a practical solution?`;
+    explanation = `Keeps your honest emotion ("${feeling}" about "${subject}") using constructive "I" language so others understand how you feel without feeling attacked.`;
+  } else if (disagreeMatch) {
+    alreadyConstructive = true;
+    const rawPoint = (disagreeMatch[1] ?? disagreeMatch[2] ?? "").trim();
+    const pointNoun = rawPoint ? preserveTargetPronounOrNoun(rawPoint) : "that point";
+    friendly = `I hear where you're coming from about ${pointNoun}, though I see it a bit differently—want to compare our ideas?`;
+    respectful = `I appreciate your perspective, though I respectfully disagree with ${pointNoun} and would like to share how I see it.`;
+    professional = `Thank you for sharing ${pointNoun}. While I respectfully see this differently, I'd welcome discussing how we can find common ground.`;
+    explanation = `Your sentence already expresses respectful disagreement about "${pointNoun}" without insults! Keeping that disagreement while acknowledging the other person helps keep the discussion constructive.`;
+  } else if (gratitudeMatch) {
+    alreadyConstructive = true;
+    const thanksFor = gratitudeMatch[1] ? preserveTargetPronounOrNoun(gratitudeMatch[1]) : "";
+    const baseExact = ensureSentenceEnding(capitalizeFirst(cleaned));
+    if (thanksFor) {
+      friendly = baseExact;
+      respectful = `Thanks so much for ${thanksFor}—you really helped me out!`;
+      professional = `Thank you very much for ${thanksFor}. I truly appreciate your time and support.`;
+    } else {
+      friendly = baseExact;
+      respectful = "Thank you so much—that really made my day!";
+      professional = "Thank you very much for your help and consideration.";
+    }
+    explanation =
+      "Your sentence is already warm, positive, and polite! No change is needed—your original wording communicates appreciation clearly.";
+  } else if (bucket === "question_help") {
     if (/\b(no|decline|busy|can't\s+come|cannot\s+come|hang\s+out|party|invite)\b/.test(lower)) {
-      friendly = `Hey! Thanks so much for thinking of me—I can't make it this time, but let's definitely catch up soon!`;
-      respectful = `I appreciate you inviting me! I already have commitments for that time, so I'll have to sit this one out.`;
-      professional = `Thank you for reaching out regarding ${topicSnippet}. Unfortunately I'm unavailable right now, and I hope everything goes smoothly.`;
-      explanation = `Tailored three kind ways to say "no" or set a friendly boundary for your question ("${cleaned.slice(0, 65)}").`;
+      friendly =
+        "Hey! Thanks so much for thinking of me—I can't make it this time, but let's definitely catch up soon!";
+      respectful =
+        "I appreciate you inviting me! I already have commitments for that time, so I'll have to sit this one out.";
+      professional =
+        "Thank you for reaching out and inviting me. Unfortunately I'm unavailable right now, and I hope everything goes smoothly.";
+      explanation = `Tailored three kind ways to say "no" or set a friendly boundary for your request ("${cleaned.slice(0, 65)}").`;
     } else if (/\b(apolog|sorry|mistake|hurt|mad\s+at\s+me)\b/.test(lower)) {
-      friendly = `Hey, I'm really sorry about what happened earlier. You matter to me, and I want to make things right.`;
-      respectful = `I owe you a sincere apology—what I said wasn't fair to you, and next time I'll pause and listen better.`;
-      professional = `I want to apologize for my part in ${topicSnippet}. Going forward, I will communicate more thoughtfully.`;
+      friendly =
+        "Hey, I'm really sorry about what happened earlier. You matter to me, and I want to make things right.";
+      respectful =
+        "I owe you a sincere apology—what I said wasn't fair to you, and next time I'll pause and listen better.";
+      professional =
+        "I want to apologize sincerely for my part in this situation. Going forward, I will communicate more thoughtfully.";
       explanation = `Created three sincere apology options based on your request ("${cleaned.slice(0, 65)}") without making excuses.`;
     } else if (/\b(teacher|grade|late|homework|extension|help)\b/.test(lower)) {
       friendly = `Hi! I had a quick question about ${topicSnippet}—could we go over it for a minute when you're free?`;
       respectful = `Excuse me, I'm working on ${topicSnippet} and wanted to check if I'm on the right track.`;
       professional = `Dear Teacher, I am writing to ask for clarification regarding ${topicSnippet}. Thank you for your time and help.`;
-      explanation = `Built three respectful ways to ask for help or clarity based on your question.`;
+      explanation =
+        "Built three respectful ways to ask for help or clarity based on your question.";
     } else {
       friendly = `Hey! Could we talk for a second about ${topicSnippet}? I want to make sure we're both comfortable.`;
       respectful = `I'd like to be honest with you about ${topicSnippet} in a calm way so we can understand each other better.`;
       professional = `Could we discuss ${topicSnippet} when you have a moment? I'd appreciate working out a fair plan together.`;
       explanation = `Turned your prompt ("${cleaned.slice(0, 65)}") into three clear, ready-to-send conversation starters.`;
     }
-  } else if (bucket === "project") {
+  } else if (bucket === "project" && (replacedWords.length > 0 || hadShouting || NEGATIVE_WORD_REGEX.test(lower) || BLAMING_PATTERN_REGEX.test(lower))) {
+    NEGATIVE_WORD_REGEX.lastIndex = 0;
     friendly = `Hey! I'm feeling a bit stressed about ${topicSnippet}—can we split up what's left so we finish on time together?`;
-    respectful = `${softenedClause} Could we check in on who is doing each part so everyone feels supported?`;
+    respectful = `${compactSoftened} Could we check in on who is doing each part so everyone feels supported?`;
     professional = `Hello team, I want to make sure our work on ${topicSnippet} stays on schedule. Could you let me know what you'd like to handle next?`;
     explanation = `Reframed school/group frustration around "${topicSnippet}" into teamwork and shared deadlines instead of blame.${replacedWords.length ? ` Softened: ${replacedWords.join(", ")}.` : ""}`;
-  } else if (bucket === "gaming") {
+  } else if (bucket === "gaming" && (replacedWords.length > 0 || hadShouting || NEGATIVE_WORD_REGEX.test(lower) || BLAMING_PATTERN_REGEX.test(lower))) {
+    NEGATIVE_WORD_REGEX.lastIndex = 0;
     friendly = `Tough round! Let's shake it off, switch up our strategy on ${topicSnippet}, and try again together.`;
-    respectful = `${softenedClause} We all have off rounds—let's call out our moves calmly so the match stays fun.`;
+    respectful = `${compactSoftened} We all have off rounds—let's call out our moves calmly so the match stays fun.`;
     professional = `Let's stay encouraging as a squad during ${topicSnippet} and focus on what we can adjust for the next round.`;
     explanation = `Shifted match frustration into calm team strategy without putting anyone down.${replacedWords.length ? ` Softened: ${replacedWords.join(", ")}.` : ""}`;
-  } else if (bucket === "exclusion") {
-    friendly = `Hey, I need a quick breather right now, or let's make sure everyone at ${topicSnippet} feels welcome today!`;
-    respectful = `I'd like to keep things respectful—if we need space, let's say so kindly without leaving anyone out unfairly.`;
-    professional = `Let's make sure our group communicates respectfully about ${topicSnippet} so nobody feels targeted or excluded.`;
-    explanation = `Replaced exclusionary phrasing in "${cleaned.slice(0, 65)}" with clear, respectful boundaries that avoid hurting peers.`;
+  } else if (bucket === "exclusion" && (replacedWords.length > 0 || hadShouting || NEGATIVE_WORD_REGEX.test(lower) || BLAMING_PATTERN_REGEX.test(lower))) {
+    NEGATIVE_WORD_REGEX.lastIndex = 0;
+    friendly = `Hey, let's make sure everyone feels welcome and respected around ${topicSnippet} today!`;
+    respectful = `If someone needs space or has a concern about ${topicSnippet}, let's communicate kindly without leaving anyone out unfairly.`;
+    professional = `Let's keep our communication around ${topicSnippet} respectful and inclusive so nobody feels singled out.`;
+    explanation = `Replaced exclusionary wording in "${cleaned.slice(0, 65)}" with clear, respectful communication that avoids isolating peers.`;
   } else if (bucket === "copying") {
     friendly = `Hey, I worked really hard on ${topicSnippet}—I can help explain how I got started, though I need to keep my own answers separate.`;
     respectful = `I'm happy to study together and share tips on ${topicSnippet}, but I'm not comfortable sharing my finished work to copy.`;
     professional = `To be fair to everyone's effort on ${topicSnippet}, I can talk through the concepts with you rather than sharing my completed assignment.`;
     explanation = `Turned your boundary about ${topicSnippet} into firm, polite wording that protects your work without starting a fight.`;
-  } else if (bucket === "quiet") {
-    friendly = `Hey, I'm trying to concentrate on ${topicSnippet} right now—let's catch up in a few minutes!`;
-    respectful = `I'm feeling a bit overwhelmed right now, so could we pause and talk calmly once we've both had a breather?`;
-    professional = `Excuse me, I need a few quiet minutes to finish ${topicSnippet}. Let's revisit this conversation respectfully shortly.`;
-    explanation = `Converted sharp commands like "shut up" or "stop bothering me" into clear, calm personal boundaries.`;
   } else if (bucket === "apology") {
+    alreadyConstructive = !replacedWords.length && !hadShouting;
     friendly = `Hey, I'm really sorry about ${topicSnippet}. Thanks for bearing with me—I'll do better next time!`;
     respectful = `I take responsibility for ${topicSnippet}. That wasn't fair to you, and I want to make it right.`;
     professional = `Please accept my apology regarding ${topicSnippet}. I appreciate your patience and will make sure to follow through properly.`;
     explanation = `Polished your apology around "${topicSnippet}" so it sounds genuine, accountable, and clear.`;
-  } else if (bucket === "teacher") {
+  } else if (bucket === "teacher" && (replacedWords.length > 0 || hadShouting || NEGATIVE_WORD_REGEX.test(lower) || BLAMING_PATTERN_REGEX.test(lower))) {
+    NEGATIVE_WORD_REGEX.lastIndex = 0;
     friendly = `Hi! Quick update about ${topicSnippet}—thank you so much for understanding and helping me out.`;
     respectful = `Hello, I wanted to follow up politely regarding ${topicSnippet} and ask what the best next step would be.`;
     professional = `Dear Teacher, thank you for your guidance on ${topicSnippet}. Please let me know how I can best complete this requirement.`;
     explanation = `Shaped your message about ${topicSnippet} into polite, clear language suited for school communication.`;
-  } else if (replacedWords.length > 0 || hadShouting) {
-    friendly = `Hey, I was feeling pretty upset earlier—here's what I actually meant: ${softenedClause}`;
-    respectful = `I want to talk calmly about this without hurting feelings: ${softenedClause}`;
-    professional = `To keep our conversation constructive: ${softenedClause}`;
-    explanation = `Softened ${replacedWords.length ? replacedWords.join(", ") : "intense punctuation/caps"} in your exact draft so the listener focuses on your point instead of feeling attacked.`;
+  } else if (
+    replacedWords.length > 0 ||
+    hadShouting ||
+    NEGATIVE_WORD_REGEX.test(lower) ||
+    BLAMING_PATTERN_REGEX.test(lower)
+  ) {
+    NEGATIVE_WORD_REGEX.lastIndex = 0;
+    friendly = `Hey, I felt pretty tense when I wrote this—what I actually want to say is: ${compactSoftened}`;
+    respectful = `I'd like to share my thoughts calmly without hurting feelings: ${compactSoftened}`;
+    professional = `To keep this constructive and respectful: ${compactSoftened}`;
+    explanation = `Softened ${replacedWords.length ? replacedWords.join(", ") : "harsh or blaming phrasing"} in your specific message${isVeryLong ? " (summarized cleanly from your longer draft)" : ""} so the listener can hear your point without feeling attacked.`;
   } else {
-    // Positive or everyday statement: craft three distinct variations using the user's own phrasing
-    const base = ensureSentenceEnding(capitalizeFirst(cleaned));
+    NEGATIVE_WORD_REGEX.lastIndex = 0;
+    alreadyConstructive = true;
+    const base = ensureSentenceEnding(capitalizeFirst(summarizeLongClause(cleaned, 220)));
     const trimmedNoPunct = base.replace(/[.!?]+$/, "");
-    friendly = `Hey! ${trimmedNoPunct} — really appreciate you!`;
-    respectful = `${base} Thank you for being thoughtful about it.`;
-    professional = `Hello! Just wanted to share clearly: ${base}`;
-    explanation = `Your draft ("${cleaned.slice(0, 65)}") already has a respectful tone! Here are three slightly different ways to send it depending on who you're texting.`;
+    friendly = base;
+    respectful = `Hey, ${trimmedNoPunct.charAt(0).toLowerCase() + trimmedNoPunct.slice(1)} — thanks for hearing me out!`;
+    professional = `Hello, I wanted to share this clearly: ${base}`;
+    explanation = `Your message already reads as calm, neutral, or positive—no harsh wording needs fixing! Smart Rules kept your core wording intact${options?.supportingAnalysis ? " (with local tone analysis)" : ""}.`;
   }
 
   return {
@@ -281,6 +485,7 @@ export function runBasicKindnessRewrite(input: string): KindnessLabResult {
     providerUsed: "basic",
     modelUsed: "kindbean-smart-rules-v3",
     isFallback: true,
+    alreadyConstructive,
   };
 }
 

@@ -355,6 +355,7 @@ export class GeminiProvider {
       try {
         response = await fetch("/api/ai/execute", {
           method: "POST",
+          cache: "no-store",
           headers: { "Content-Type": "application/json" },
           signal: controller.signal,
           body: JSON.stringify({

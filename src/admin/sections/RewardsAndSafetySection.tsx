@@ -30,10 +30,29 @@ interface AdminUserSimple {
   points: number;
 }
 
+interface AdminDeedRow {
+  id: string;
+  user_id: string;
+  username: string;
+  display_name: string;
+  deed_text: string;
+  status: "APPROVED" | "PENDING" | "REJECTED";
+  points_awarded: number;
+  suggested_points: number;
+  tier_label: string;
+  evaluation_reason: string;
+  created_at: string;
+}
+
 export function RewardsManagementSection() {
   const [ledger, setLedger] = useState<LedgerRow[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditRow[]>([]);
   const [users, setUsers] = useState<AdminUserSimple[]>([]);
+  const [deeds, setDeeds] = useState<AdminDeedRow[]>([]);
+  const [selectedPointsByDeed, setSelectedPointsByDeed] = useState<Record<string, number>>({});
+  const [feedbackByDeed, setFeedbackByDeed] = useState<Record<string, string>>({});
+  const [decidingDeedId, setDecidingDeedId] = useState<string | null>(null);
+
   const [verifyPts, setVerifyPts] = useState(10);
   const [readPts, setReadPts] = useState(2);
   const [challengePts, setChallengePts] = useState(10);
@@ -44,15 +63,17 @@ export function RewardsManagementSection() {
   const [notice, setNotice] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
-    const [rw, us] = await Promise.all([
+    const [rw, us, ds] = await Promise.all([
       apiRequest<{ ledger: LedgerRow[]; rules: RuleRow[]; auditLogs: AuditRow[] }>(
         "/api/admin/rewards"
       ),
       apiRequest<{ users: AdminUserSimple[] }>("/api/admin/users"),
+      apiRequest<{ deeds: AdminDeedRow[] }>("/api/admin/deeds"),
     ]);
     setLedger(rw.ledger);
     setAuditLogs(rw.auditLogs);
     setUsers(us.users);
+    setDeeds(ds.deeds);
     if (!targetUserId && us.users[0]) setTargetUserId(us.users[0].id);
 
     for (const r of rw.rules) {
@@ -93,6 +114,43 @@ export function RewardsManagementSection() {
     await loadData();
   };
 
+  const handleDeedDecision = async (
+    deed: AdminDeedRow,
+    decision: "APPROVED" | "REJECTED"
+  ) => {
+    if (decidingDeedId) return;
+    setDecidingDeedId(deed.id);
+    setNotice(null);
+    try {
+      const chosenPoints =
+        selectedPointsByDeed[deed.id] ??
+        (deed.suggested_points >= 5 ? deed.suggested_points : 5);
+      const customFeedback = feedbackByDeed[deed.id]?.trim();
+
+      await apiRequest(`/api/admin/deeds/${encodeURIComponent(deed.id)}/decision`, {
+        method: "POST",
+        body: JSON.stringify({
+          decision,
+          points: decision === "APPROVED" ? chosenPoints : 0,
+          feedback: customFeedback || undefined,
+        }),
+      });
+      setNotice(
+        decision === "APPROVED"
+          ? `Approved @${deed.username}'s deed (+${chosenPoints} pts).`
+          : `Rejected @${deed.username}'s deed (0 pts).`
+      );
+      await loadData();
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : "Could not save deed decision.");
+    } finally {
+      setDecidingDeedId(null);
+    }
+  };
+
+  const pendingDeeds = deeds.filter((d) => d.status === "PENDING");
+  const recentDeeds = deeds.filter((d) => d.status !== "PENDING").slice(0, 10);
+
   return (
     <div className="space-y-6">
       {notice && (
@@ -100,6 +158,115 @@ export function RewardsManagementSection() {
           {notice}
         </div>
       )}
+
+      {/* KindSprout Pending Good Deeds Queue */}
+      <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="font-display text-sm font-bold text-slate-900">
+              KindSprout Pending Deeds Review
+            </h3>
+            <p className="mt-0.5 text-xs text-slate-500">
+              Vague or uncertain submissions wait here with 0 points until approved or rejected.
+            </p>
+          </div>
+          <span className="rounded-lg bg-amber-50 px-2.5 py-1 font-mono text-xs font-semibold text-amber-800 tabular-nums">
+            {pendingDeeds.length} pending
+          </span>
+        </div>
+
+        {pendingDeeds.length === 0 ? (
+          <p className="mt-4 text-xs text-slate-500">No pending KindSprout deeds awaiting review.</p>
+        ) : (
+          <div className="mt-4 space-y-3">
+            {pendingDeeds.map((deed) => {
+              const selectedPts =
+                selectedPointsByDeed[deed.id] ??
+                ([5, 10, 15].includes(deed.suggested_points) ? deed.suggested_points : 5);
+              return (
+                <div
+                  key={deed.id}
+                  className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-mono font-semibold text-slate-800">
+                      @{deed.username} · Suggested +{deed.suggested_points || 5} pts
+                    </span>
+                    <span className="text-slate-400 tabular-nums">
+                      {new Date(deed.created_at).toLocaleString()}
+                    </span>
+                  </div>
+                  <p className="mt-2 text-sm font-medium text-slate-900">“{deed.deed_text}”</p>
+                  <p className="mt-1 text-slate-600">{deed.evaluation_reason}</p>
+
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <select
+                      aria-label="Points tier"
+                      value={selectedPts}
+                      onChange={(e) =>
+                        setSelectedPointsByDeed((prev) => ({
+                          ...prev,
+                          [deed.id]: Number(e.target.value),
+                        }))
+                      }
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-mono"
+                    >
+                      <option value={5}>+5 pts (Everyday)</option>
+                      <option value={10}>+10 pts (Thoughtful)</option>
+                      <option value={15}>+15 pts (Community)</option>
+                    </select>
+                    <input
+                      type="text"
+                      value={feedbackByDeed[deed.id] ?? ""}
+                      onChange={(e) =>
+                        setFeedbackByDeed((prev) => ({ ...prev, [deed.id]: e.target.value }))
+                      }
+                      placeholder="Optional moderator feedback..."
+                      className="min-w-[200px] flex-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs"
+                    />
+                    <button
+                      type="button"
+                      disabled={decidingDeedId === deed.id}
+                      onClick={() => void handleDeedDecision(deed, "APPROVED")}
+                      className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+                    >
+                      Approve
+                    </button>
+                    <button
+                      type="button"
+                      disabled={decidingDeedId === deed.id}
+                      onClick={() => void handleDeedDecision(deed, "REJECTED")}
+                      className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-60"
+                    >
+                      Reject
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {recentDeeds.length > 0 && (
+          <div className="mt-5 border-t border-slate-100 pt-4">
+            <div className="text-xs font-semibold text-slate-600">Recent Evaluated Deeds</div>
+            <ul className="mt-2 divide-y divide-slate-100 text-xs">
+              {recentDeeds.map((d) => (
+                <li key={d.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                  <span>
+                    <strong className="font-mono">@{d.username}</strong> ·{" "}
+                    <span className="font-semibold">{d.status}</span> (
+                    {d.points_awarded > 0 ? `+${d.points_awarded}` : "0"} pts) — “{d.deed_text}”
+                  </span>
+                  <span className="text-slate-400 tabular-nums">
+                    {new Date(d.created_at).toLocaleDateString()}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <form

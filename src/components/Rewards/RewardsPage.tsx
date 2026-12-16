@@ -1,23 +1,64 @@
-import React, { useEffect, useState } from "react";
-import { Award, BookOpenCheck, CheckCircle2, Sparkles } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import {
+  Award,
+  BookOpenCheck,
+  CheckCircle2,
+  Clock3,
+  HeartHandshake,
+  RotateCcw,
+  Sparkles,
+  Sprout,
+  XCircle,
+} from "lucide-react";
 import { kindAIController } from "../../ai/KindAIController";
-import { useAppSession } from "../../context/AppSessionContext";
+import { useAppSession, type DeedStatus, type SubmitDeedResult } from "../../context/AppSessionContext";
 import {
   ACHIEVEMENT_BADGES,
   KINDNESS_CHALLENGES,
   getTodaysQuote,
 } from "../../services/kindBeanContent";
 
+function statusBadgeClasses(status: DeedStatus): string {
+  if (status === "APPROVED") {
+    return "border-emerald-200 bg-emerald-50 text-emerald-800";
+  }
+  if (status === "PENDING") {
+    return "border-amber-200 bg-amber-50 text-amber-800";
+  }
+  return "border-rose-200 bg-rose-50 text-rose-800";
+}
+
+function statusIcon(status: DeedStatus) {
+  if (status === "APPROVED") return <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />;
+  if (status === "PENDING") return <Clock3 className="h-4 w-4 text-amber-600 shrink-0" />;
+  return <XCircle className="h-4 w-4 text-rose-600 shrink-0" />;
+}
+
 export function RewardsPage() {
   const {
     theme,
     points,
+    isSignedIn,
     lastReadDate,
+    deedHistory,
+    setActivePage,
+    loadMyDeeds,
+    submitGoodDeed,
     submitVerifyAndEarn,
     claimDailyRead,
     completeChallenge,
   } = useAppSession();
 
+  // KindSprout Good Deed state
+  const [deedText, setDeedText] = useState("");
+  const [deedSubmitting, setDeedSubmitting] = useState(false);
+  const [deedStatusText, setDeedStatusText] = useState<string | null>(null);
+  const [deedError, setDeedError] = useState<string | null>(null);
+  const [deedResult, setDeedResult] = useState<SubmitDeedResult | null>(null);
+  const deedSubmittingRef = useRef(false);
+  const deedTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // Existing Verify & Earn, Daily Reading & Challenges state
   const [practiceText, setPracticeText] = useState("");
   const [checking, setChecking] = useState(false);
   const [practiceFeedback, setPracticeFeedback] = useState<{
@@ -26,19 +67,35 @@ export function RewardsPage() {
     coaching?: string;
   } | null>(null);
   const [practiceError, setPracticeError] = useState<string | null>(null);
+  const verifySubmittingRef = useRef(false);
 
   const [readCountdown, setReadCountdown] = useState(5);
   const [mountTime] = useState(() => Date.now());
   const [readMsg, setReadMsg] = useState<string | null>(null);
+  const readSubmittingRef = useRef(false);
+
   const [challengeMsg, setChallengeMsg] = useState<string | null>(null);
+  const challengeSubmittingRef = useRef(false);
 
   const isPink = theme === "pink-hero";
   const primaryBtn = isPink
     ? "bg-pink-600 hover:bg-pink-700 text-white"
     : "bg-sky-600 hover:bg-sky-700 text-white";
+  const softAccentBg = isPink
+    ? "border-pink-200 bg-pink-50/60 text-pink-800"
+    : "border-sky-200 bg-sky-50/60 text-sky-800";
+  const mascotSrc = isPink
+    ? "/src/assets/images/kindbean_mascot_pink_1796389348514.jpg"
+    : "/src/assets/images/kindbean_mascot_blue_1796389348552.jpg";
 
   const todayStr = new Date().toISOString().slice(0, 10);
   const alreadyReadToday = lastReadDate === todayStr;
+
+  useEffect(() => {
+    if (isSignedIn) {
+      void loadMyDeeds();
+    }
+  }, [isSignedIn, loadMyDeeds]);
 
   useEffect(() => {
     if (alreadyReadToday) {
@@ -53,13 +110,66 @@ export function RewardsPage() {
 
   const quote = getTodaysQuote();
 
+  const handleSubmitDeed = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (deedSubmittingRef.current) return;
+
+    if (!isSignedIn) {
+      setDeedError("Please sign in on your Profile to submit a good deed and earn saved KindSprout points.");
+      return;
+    }
+
+    const trimmed = deedText.trim();
+    if (!trimmed) {
+      setDeedError("Please describe the kind deed you performed before submitting.");
+      setDeedResult(null);
+      return;
+    }
+
+    deedSubmittingRef.current = true;
+    setDeedSubmitting(true);
+    setDeedError(null);
+    setDeedStatusText("Evaluating your good deed...");
+
+    try {
+      const res = await submitGoodDeed(trimmed);
+      setDeedResult(res);
+      setDeedStatusText(
+        res.submission.status === "APPROVED"
+          ? `Approved! +${res.submission.points_awarded} points added.`
+          : res.submission.status === "PENDING"
+          ? "Submitted for review (0 points awarded yet)."
+          : "Not approved (0 points awarded)."
+      );
+      if (res.submission.status === "APPROVED") {
+        setDeedText("");
+      }
+    } catch (err) {
+      setDeedError(
+        err instanceof Error ? err.message : "Could not submit your good deed right now."
+      );
+      setDeedStatusText(null);
+    } finally {
+      setDeedSubmitting(false);
+      deedSubmittingRef.current = false;
+    }
+  };
+
+  const handleEditResubmit = (previousText: string) => {
+    setDeedText(previousText);
+    setDeedError(null);
+    deedTextareaRef.current?.focus();
+  };
+
   const handleVerifyAndEarn = async () => {
+    if (verifySubmittingRef.current) return;
     const trimmed = practiceText.trim();
     if (trimmed.length < 4) {
       setPracticeError("Please write a short message (at least 4 characters).");
       return;
     }
 
+    verifySubmittingRef.current = true;
     setPracticeError(null);
     setPracticeFeedback(null);
     setChecking(true);
@@ -77,26 +187,35 @@ export function RewardsPage() {
       );
     } finally {
       setChecking(false);
+      verifySubmittingRef.current = false;
     }
   };
 
   const handleRead = async () => {
+    if (readSubmittingRef.current) return;
+    readSubmittingRef.current = true;
     setReadMsg(null);
     try {
       const res = await claimDailyRead(Date.now() - mountTime);
       setReadMsg(`+${res.pointsAwarded} points awarded for reading today's quote!`);
     } catch (err) {
       setReadMsg(err instanceof Error ? err.message : "Could not claim READ reward.");
+    } finally {
+      readSubmittingRef.current = false;
     }
   };
 
   const handleChallenge = async (id: string, title: string) => {
+    if (challengeSubmittingRef.current) return;
+    challengeSubmittingRef.current = true;
     setChallengeMsg(null);
     try {
       const res = await completeChallenge(id, title);
       setChallengeMsg(`Completed "${title}" (+${res.pointsAwarded} points)!`);
     } catch (err) {
       setChallengeMsg(err instanceof Error ? err.message : "Already completed today.");
+    } finally {
+      challengeSubmittingRef.current = false;
     }
   };
 
@@ -107,11 +226,11 @@ export function RewardsPage() {
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h1 className="font-display text-2xl font-bold text-slate-900">
-              Rewards &amp; Badges
+              KindSprout &amp; Rewards
             </h1>
             <p className="mt-1 text-sm text-slate-600">
-              Earn +10 points for positive messages in Verify &amp; Earn, +2 points once a day for
-              reading the daily reflection, and unlock badges at 100, 200, 300, 400, and 500+
+              Share genuine good deeds in KindSprout, earn +10 points in Verify &amp; Earn, +2 points
+              daily for reading reflections, and unlock badges at 100, 200, 300, 400, and 500+
               points.
             </p>
           </div>
@@ -148,6 +267,236 @@ export function RewardsPage() {
               </div>
             );
           })}
+        </div>
+      </section>
+
+      {/* KindSprout Deed Submission & Smart Reward System */}
+      <section
+        aria-labelledby="kindsprout-heading"
+        className="rounded-3xl border border-slate-200 bg-white p-6 shadow-xs sm:p-8"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex items-start gap-3.5">
+            <img
+              src={mascotSrc}
+              alt="KindBean Mascot"
+              referrerPolicy="no-referrer"
+              className="hidden h-12 w-12 shrink-0 rounded-2xl border border-slate-200 object-cover sm:block"
+            />
+            <div>
+              <div className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold ${softAccentBg}`}>
+                <Sprout className="h-3.5 w-3.5" />
+                <span>KindSprout · Smart Good Deed Rewards</span>
+              </div>
+              <h2
+                id="kindsprout-heading"
+                className="mt-2 font-display text-xl font-bold text-slate-900"
+              >
+                Share Your Good Deed
+              </h2>
+              <p className="mt-1 text-sm text-slate-600">
+                Tell us how you made someone&apos;s day better!
+              </p>
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs text-slate-600">
+            <div className="font-semibold text-slate-800">Reward Tiers (Approved Only)</div>
+            <div className="mt-0.5 tabular-nums">
+              Everyday: +5 pts · Thoughtful: +10 pts · Community: +15 pts
+            </div>
+          </div>
+        </div>
+
+        {!isSignedIn && (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">
+            <span>
+              Sign in on your Profile to submit good deeds, verify kindness points safely, and save
+              your KindSprout submission history.
+            </span>
+            <button
+              type="button"
+              onClick={() => setActivePage("profile")}
+              className={`rounded-xl px-4 py-2 text-xs font-semibold whitespace-nowrap ${primaryBtn}`}
+            >
+              Sign In / Create Account
+            </button>
+          </div>
+        )}
+
+        <form onSubmit={(e) => void handleSubmitDeed(e)} className="mt-5 space-y-3">
+          <label htmlFor="kindsprout-deed-input" className="sr-only">
+            Describe the kind deed you performed
+          </label>
+          <textarea
+            ref={deedTextareaRef}
+            id="kindsprout-deed-input"
+            rows={3}
+            maxLength={1000}
+            value={deedText}
+            onChange={(e) => setDeedText(e.target.value)}
+            placeholder="Describe the kind deed you performed..."
+            className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-500 focus:bg-white focus:outline-none"
+          />
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="submit"
+                disabled={deedSubmitting}
+                className={`inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold transition-colors disabled:opacity-60 ${primaryBtn}`}
+              >
+                <HeartHandshake className="h-4 w-4" />
+                <span>{deedSubmitting ? "Evaluating Deed..." : "Submit Deed"}</span>
+              </button>
+
+              {deedStatusText && (
+                <span
+                  role="status"
+                  className="text-xs font-medium text-slate-700"
+                >
+                  {deedStatusText}
+                </span>
+              )}
+            </div>
+
+            <span className="text-xs text-slate-400 tabular-nums">
+              {deedText.length}/1000
+            </span>
+          </div>
+        </form>
+
+        {deedError && (
+          <div className="mt-4 rounded-2xl border border-rose-200 bg-rose-50 p-3.5 text-xs font-medium text-rose-800">
+            {deedError}
+          </div>
+        )}
+
+        {deedResult && (
+          <div
+            aria-live="polite"
+            className="mt-5 rounded-2xl border border-slate-200 bg-slate-50 p-5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                {statusIcon(deedResult.submission.status)}
+                <span
+                  className={`rounded-lg border px-2.5 py-0.5 text-xs font-bold ${statusBadgeClasses(
+                    deedResult.submission.status
+                  )}`}
+                >
+                  {deedResult.submission.status}
+                </span>
+                <span className="text-xs font-semibold text-slate-700">
+                  {deedResult.submission.tier_label}
+                </span>
+              </div>
+
+              <div className="font-display text-lg font-bold text-slate-900 tabular-nums">
+                {deedResult.submission.points_awarded > 0
+                  ? `+${deedResult.submission.points_awarded} points earned`
+                  : "0 points earned"}
+              </div>
+            </div>
+
+            <dl className="mt-4 space-y-2.5 text-sm">
+              <div>
+                <dt className="text-xs font-semibold text-slate-500">Deed submitted</dt>
+                <dd className="mt-0.5 text-slate-900">“{deedResult.submission.deed_text}”</dd>
+              </div>
+              <div>
+                <dt className="text-xs font-semibold text-slate-500">Evaluation result</dt>
+                <dd className="mt-0.5 text-slate-700">
+                  {deedResult.submission.evaluation_reason}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs font-semibold text-slate-500">Encouraging message</dt>
+                <dd className="mt-0.5 font-medium text-slate-900">
+                  {deedResult.submission.encouraging_message}
+                </dd>
+              </div>
+            </dl>
+
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3 text-xs text-slate-500">
+              <span>{deedResult.submission.assessment_source}</span>
+              {deedResult.submission.status !== "APPROVED" && (
+                <button
+                  type="button"
+                  onClick={() => handleEditResubmit(deedResult.submission.deed_text)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-100"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Edit &amp; Resubmit
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* KindSprout Submission History */}
+        <div className="mt-6 border-t border-slate-100 pt-5">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="font-display text-sm font-bold text-slate-900">
+              Your KindSprout Deed History
+            </h3>
+            <span className="text-xs text-slate-500 tabular-nums">
+              {deedHistory.length} {deedHistory.length === 1 ? "entry" : "entries"}
+            </span>
+          </div>
+
+          {!isSignedIn ? (
+            <p className="mt-2 text-xs text-slate-500">
+              Sign in to view your submitted good deeds, review decisions, and earned points.
+            </p>
+          ) : deedHistory.length === 0 ? (
+            <p className="mt-2 text-xs text-slate-500">
+              No deeds submitted yet. Describe a kind action above to earn your first KindSprout
+              points!
+            </p>
+          ) : (
+            <ul className="mt-3 space-y-2.5">
+              {deedHistory.map((item) => (
+                <li
+                  key={item.id}
+                  className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 text-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      {statusIcon(item.status)}
+                      <span
+                        className={`rounded-md border px-2 py-0.5 font-bold ${statusBadgeClasses(
+                          item.status
+                        )}`}
+                      >
+                        {item.status}
+                      </span>
+                      <span className="font-mono font-semibold text-slate-800 tabular-nums">
+                        {item.points_awarded > 0 ? `+${item.points_awarded} pts` : "0 pts"}
+                      </span>
+                    </div>
+                    <span className="text-slate-400 tabular-nums">
+                      {new Date(item.created_at).toLocaleString()}
+                    </span>
+                  </div>
+
+                  <p className="mt-2 text-sm font-medium text-slate-900">“{item.deed_text}”</p>
+                  <p className="mt-1 text-slate-600">{item.evaluation_reason}</p>
+
+                  {item.status !== "APPROVED" && (
+                    <button
+                      type="button"
+                      onClick={() => handleEditResubmit(item.deed_text)}
+                      className="mt-2.5 inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-100"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      Edit &amp; Resubmit
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       </section>
 

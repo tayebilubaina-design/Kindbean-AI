@@ -10,6 +10,7 @@ import {
   getRewardRuleNumber,
   isDbHealthy,
   recordAIMetric,
+  runInTransaction,
   writeAuditLog,
   writeSystemLog,
 } from "./server/db.ts";
@@ -33,7 +34,18 @@ import {
   getConfiguredApiKey,
   getGeminiHealthStatus,
   resetGeminiCooldownState,
+  runServerResponsibleInputCheck,
 } from "./server/aiService.ts";
+import {
+  getTruthCheckProviderConfig,
+  runTruthCheckPipeline,
+} from "./server/truthCheckService.ts";
+import {
+  decidePendingDeed,
+  listAdminDeeds,
+  listUserDeeds,
+  submitDeedWithAtomicReward,
+} from "./server/deedService.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -79,12 +91,14 @@ async function startServer() {
   const rewardLimiter = createRateLimiter(30, 60_000);
   const telemetryLimiter = createRateLimiter(120, 60_000);
   const aiLimiter = createRateLimiter(45, 60_000);
+  const truthcheckLimiter = createRateLimiter(25, 60_000);
 
   // Clean up expired sessions at startup
   db.prepare("DELETE FROM sessions WHERE expires_at < ?").run(new Date().toISOString());
 
   app.get("/api/health", (_req: Request, res: Response) => {
     const geminiStatus = getGeminiHealthStatus();
+    const truthcheckProviders = getTruthCheckProviderConfig();
     res.json({
       status: "ok",
       geminiServerConnected: geminiStatus.serverConnected,
@@ -95,6 +109,7 @@ async function startServer() {
       geminiCooldownReason: geminiStatus.cooldownReason,
       geminiLastErrorCategory: geminiStatus.lastErrorCategory,
       geminiLastErrorMessage: geminiStatus.lastErrorMessage,
+      truthcheckProviders,
       dbHealthy: isDbHealthy(),
       adminClaimed: hasClaimedAdmin(),
       envAdminConfigured: Boolean(getEnvAdminPasscode()),
@@ -282,58 +297,78 @@ async function startServer() {
       .digest("hex");
 
     const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-    if (isConstructive) {
-      const dup = db
-        .prepare(
-          "SELECT id FROM reward_ledger WHERE user_id = ? AND submission_hash = ? AND points_delta > 0 AND created_at > ?"
-        )
-        .get(user.id, submissionHash, since24h) as { id?: string } | undefined;
+    const result = runInTransaction(() => {
+      const freshUser = db
+        .prepare("SELECT points FROM users WHERE id = ?")
+        .get(user.id) as { points: number };
 
-      if (dup?.id) {
-        db.prepare(`
-          INSERT INTO reward_ledger (id, user_id, action_type, points_delta, submission_hash, suspicious_flag, reason, created_at)
-          VALUES (?, ?, 'verify_and_earn', 0, ?, 1, 'Duplicate submission blocked', ?)
-        `).run(crypto.randomUUID(), user.id, submissionHash, new Date().toISOString());
+      if (isConstructive) {
+        const dup = db
+          .prepare(
+            "SELECT id FROM reward_ledger WHERE user_id = ? AND submission_hash = ? AND points_delta > 0 AND created_at > ?"
+          )
+          .get(user.id, submissionHash, since24h) as { id?: string } | undefined;
 
-        res.status(409).json({
-          error: "You already earned +10 points for that exact message today. Write a new positive message!",
-          pointsAwarded: 0,
-          totalPoints: user.points,
-        });
-        return;
+        if (dup?.id) {
+          db.prepare(`
+            INSERT INTO reward_ledger (id, user_id, action_type, points_delta, submission_hash, suspicious_flag, reason, created_at)
+            VALUES (?, ?, 'verify_and_earn', 0, ?, 1, 'Duplicate submission blocked', ?)
+          `).run(crypto.randomUUID(), user.id, submissionHash, new Date().toISOString());
+
+          return {
+            duplicate: true as const,
+            pointsAwarded: 0,
+            totalPoints: freshUser.points,
+          };
+        }
       }
+
+      const verifyPoints = getRewardRuleNumber("verify_points", 10);
+      const awarded = isConstructive ? verifyPoints : 0;
+      const now = new Date().toISOString();
+
+      if (awarded > 0) {
+        db.prepare("UPDATE users SET points = points + ? WHERE id = ?").run(awarded, user.id);
+      }
+
+      db.prepare(`
+        INSERT INTO reward_ledger (id, user_id, action_type, points_delta, submission_hash, suspicious_flag, reason, created_at)
+        VALUES (?, ?, 'verify_and_earn', ?, ?, 0, ?, ?)
+      `).run(
+        crypto.randomUUID(),
+        user.id,
+        awarded,
+        submissionHash,
+        awarded > 0 ? "Positive message verified (+10 pts)" : "Negative sentence corrected (0 pts)",
+        now
+      );
+
+      if (awarded > 0) {
+        recordActivity(user.id, "reward_earned", "Verify & Earn", `Earned +${awarded} points`);
+      } else {
+        recordActivity(user.id, "verify_earn_used", "Verify & Earn", "Corrected a negative sentence (0 pts)");
+      }
+
+      const updated = db.prepare("SELECT points FROM users WHERE id = ?").get(user.id) as {
+        points: number;
+      };
+      return {
+        duplicate: false as const,
+        pointsAwarded: awarded,
+        totalPoints: updated.points,
+      };
+    });
+
+    if (result.duplicate) {
+      res.status(409).json({
+        error: "You already earned +10 points for that exact message today. Write a new positive message!",
+        pointsAwarded: 0,
+        totalPoints: result.totalPoints,
+      });
+      return;
     }
 
-    const verifyPoints = getRewardRuleNumber("verify_points", 10);
-    const awarded = isConstructive ? verifyPoints : 0;
-    const now = new Date().toISOString();
-
-    if (awarded > 0) {
-      db.prepare("UPDATE users SET points = points + ? WHERE id = ?").run(awarded, user.id);
-    }
-
-    db.prepare(`
-      INSERT INTO reward_ledger (id, user_id, action_type, points_delta, submission_hash, suspicious_flag, reason, created_at)
-      VALUES (?, ?, 'verify_and_earn', ?, ?, 0, ?, ?)
-    `).run(
-      crypto.randomUUID(),
-      user.id,
-      awarded,
-      submissionHash,
-      awarded > 0 ? "Positive message verified (+10 pts)" : "Negative sentence corrected (0 pts)",
-      now
-    );
-
-    if (awarded > 0) {
-      recordActivity(user.id, "reward_earned", "Verify & Earn", `Earned +${awarded} points`);
-    } else {
-      recordActivity(user.id, "verify_earn_used", "Verify & Earn", "Corrected a negative sentence (0 pts)");
-    }
-
-    const updated = db.prepare("SELECT points FROM users WHERE id = ?").get(user.id) as {
-      points: number;
-    };
-    res.json({ pointsAwarded: awarded, totalPoints: updated.points });
+    res.json({ pointsAwarded: result.pointsAwarded, totalPoints: result.totalPoints });
   });
 
   app.post("/api/rewards/daily-read", rewardLimiter, requireAuth, (req: AuthedRequest, res: Response) => {
@@ -347,38 +382,60 @@ async function startServer() {
     }
 
     const today = new Date().toISOString().slice(0, 10);
-    if (user.last_read_date === today) {
+    const readOutcome = runInTransaction(() => {
+      const freshUser = db
+        .prepare("SELECT points, last_read_date FROM users WHERE id = ?")
+        .get(user.id) as { points: number; last_read_date: string | null };
+
+      if (freshUser.last_read_date === today) {
+        return {
+          alreadyClaimed: true as const,
+          pointsAwarded: 0,
+          totalPoints: freshUser.points,
+          lastReadDate: freshUser.last_read_date,
+        };
+      }
+
+      const readPoints = getRewardRuleNumber("daily_read_points", 2);
+      const now = new Date().toISOString();
+
+      db.prepare("UPDATE users SET points = points + ?, last_read_date = ? WHERE id = ?").run(
+        readPoints,
+        today,
+        user.id
+      );
+      db.prepare(`
+        INSERT INTO reward_ledger (id, user_id, action_type, points_delta, submission_hash, suspicious_flag, reason, created_at)
+        VALUES (?, ?, 'daily_read', ?, ?, 0, 'Completed daily motivational reading', ?)
+      `).run(crypto.randomUUID(), user.id, readPoints, `read:${user.id}:${today}`, now);
+
+      recordActivity(user.id, "reward_earned", "Daily Reading", `Earned +${readPoints} READ points`);
+
+      const updated = db
+        .prepare("SELECT points, last_read_date FROM users WHERE id = ?")
+        .get(user.id) as { points: number; last_read_date: string };
+
+      return {
+        alreadyClaimed: false as const,
+        pointsAwarded: readPoints,
+        totalPoints: updated.points,
+        lastReadDate: updated.last_read_date,
+      };
+    });
+
+    if (readOutcome.alreadyClaimed) {
       res.status(409).json({
         error: "You already claimed today's READ reward. Come back tomorrow!",
         pointsAwarded: 0,
-        totalPoints: user.points,
+        totalPoints: readOutcome.totalPoints,
       });
       return;
     }
 
-    const readPoints = getRewardRuleNumber("daily_read_points", 2);
-    const now = new Date().toISOString();
-
-    db.prepare("UPDATE users SET points = points + ?, last_read_date = ? WHERE id = ?").run(
-      readPoints,
-      today,
-      user.id
-    );
-    db.prepare(`
-      INSERT INTO reward_ledger (id, user_id, action_type, points_delta, submission_hash, suspicious_flag, reason, created_at)
-      VALUES (?, ?, 'daily_read', ?, ?, 0, 'Completed daily motivational reading', ?)
-    `).run(crypto.randomUUID(), user.id, readPoints, `read:${user.id}:${today}`, now);
-
-    recordActivity(user.id, "reward_earned", "Daily Reading", `Earned +${readPoints} READ points`);
-
-    const updated = db
-      .prepare("SELECT points, last_read_date FROM users WHERE id = ?")
-      .get(user.id) as { points: number; last_read_date: string };
-
     res.json({
-      pointsAwarded: readPoints,
-      totalPoints: updated.points,
-      lastReadDate: updated.last_read_date,
+      pointsAwarded: readOutcome.pointsAwarded,
+      totalPoints: readOutcome.totalPoints,
+      lastReadDate: readOutcome.lastReadDate,
     });
   });
 
@@ -394,34 +451,94 @@ async function startServer() {
 
     const today = new Date().toISOString().slice(0, 10);
     const claimKey = `challenge:${user.id}:${challengeId}:${today}`;
-    const existing = db
-      .prepare("SELECT id FROM reward_ledger WHERE submission_hash = ?")
-      .get(claimKey) as { id?: string } | undefined;
 
-    if (existing?.id) {
+    const challengeOutcome = runInTransaction(() => {
+      const freshUser = db
+        .prepare("SELECT points FROM users WHERE id = ?")
+        .get(user.id) as { points: number };
+
+      const existing = db
+        .prepare("SELECT id FROM reward_ledger WHERE submission_hash = ?")
+        .get(claimKey) as { id?: string } | undefined;
+
+      if (existing?.id) {
+        return {
+          alreadyCompleted: true as const,
+          pointsAwarded: 0,
+          totalPoints: freshUser.points,
+        };
+      }
+
+      const pts = getRewardRuleNumber("challenge_points", 10);
+      const now = new Date().toISOString();
+
+      db.prepare("UPDATE users SET points = points + ? WHERE id = ?").run(pts, user.id);
+      db.prepare(`
+        INSERT INTO reward_ledger (id, user_id, action_type, points_delta, submission_hash, suspicious_flag, reason, created_at)
+        VALUES (?, ?, 'challenge', ?, ?, 0, ?, ?)
+      `).run(crypto.randomUUID(), user.id, pts, claimKey, `Completed challenge: ${title}`, now);
+
+      recordActivity(user.id, "reward_earned", "Rewards", `Completed ${title} (+${pts} pts)`);
+
+      const updated = db.prepare("SELECT points FROM users WHERE id = ?").get(user.id) as {
+        points: number;
+      };
+      return {
+        alreadyCompleted: false as const,
+        pointsAwarded: pts,
+        totalPoints: updated.points,
+      };
+    });
+
+    if (challengeOutcome.alreadyCompleted) {
       res.status(409).json({
         error: "You already completed this challenge today.",
         pointsAwarded: 0,
-        totalPoints: user.points,
+        totalPoints: challengeOutcome.totalPoints,
       });
       return;
     }
 
-    const pts = getRewardRuleNumber("challenge_points", 10);
-    const now = new Date().toISOString();
+    res.json({ pointsAwarded: challengeOutcome.pointsAwarded, totalPoints: challengeOutcome.totalPoints });
+  });
 
-    db.prepare("UPDATE users SET points = points + ? WHERE id = ?").run(pts, user.id);
-    db.prepare(`
-      INSERT INTO reward_ledger (id, user_id, action_type, points_delta, submission_hash, suspicious_flag, reason, created_at)
-      VALUES (?, ?, 'challenge', ?, ?, 0, ?, ?)
-    `).run(crypto.randomUUID(), user.id, pts, claimKey, `Completed challenge: ${title}`, now);
+  // --- KINDSPROUT GOOD DEED SUBMISSION & SMART REWARD SYSTEM ---
+  app.post("/api/deeds/submit", rewardLimiter, requireAuth, (req: AuthedRequest, res: Response) => {
+    const user = req.authUser!;
+    const body = req.body as { deedText?: unknown };
+    const deedText = typeof body.deedText === "string" ? body.deedText.trim() : "";
 
-    recordActivity(user.id, "reward_earned", "Rewards", `Completed ${title} (+${pts} pts)`);
+    if (deedText.length === 0) {
+      res.status(400).json({
+        error: "Please describe the kind deed you performed before submitting.",
+      });
+      return;
+    }
 
-    const updated = db.prepare("SELECT points FROM users WHERE id = ?").get(user.id) as {
-      points: number;
-    };
-    res.json({ pointsAwarded: pts, totalPoints: updated.points });
+    if (deedText.length > 1000) {
+      res.status(400).json({
+        error: "Please keep your good deed description within 1000 characters.",
+      });
+      return;
+    }
+
+    try {
+      const outcome = submitDeedWithAtomicReward(user.id, deedText);
+      res.json(outcome);
+    } catch (err) {
+      writeSystemLog(
+        "error",
+        "kindsprout",
+        err instanceof Error ? err.message : "Failed to submit good deed"
+      );
+      res.status(500).json({ error: "Could not process your good deed right now. Please try again." });
+    }
+  });
+
+  app.get("/api/deeds/mine", requireAuth, (req: AuthedRequest, res: Response) => {
+    const user = req.authUser!;
+    const deeds = listUserDeeds(user.id);
+    res.json({ deeds });
   });
 
   app.post("/api/activity/track", telemetryLimiter, (req: Request, res: Response) => {
@@ -910,6 +1027,43 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  app.get("/api/admin/deeds", requireAdmin, (req: AuthedRequest, res: Response) => {
+    const statusParam = req.query.status === "PENDING" ? "PENDING" : "ALL";
+    const deeds = listAdminDeeds(statusParam);
+    res.json({ deeds });
+  });
+
+  app.post("/api/admin/deeds/:id/decision", requireAdmin, (req: AuthedRequest, res: Response) => {
+    const admin = req.authUser!;
+    const deedId = String(req.params.id || "").trim();
+    const body = req.body as { decision?: string; points?: number; feedback?: string };
+    const decision = body.decision === "APPROVED" || body.decision === "REJECTED" ? body.decision : null;
+
+    if (!deedId || !decision) {
+      res.status(400).json({ error: "Provide a valid deed ID and decision (APPROVED or REJECTED)." });
+      return;
+    }
+
+    try {
+      const result = decidePendingDeed({
+        deedId,
+        adminId: admin.id,
+        decision,
+        points: typeof body.points === "number" ? body.points : undefined,
+        feedback: typeof body.feedback === "string" ? body.feedback : undefined,
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      const statusCode =
+        typeof err === "object" && err !== null && "statusCode" in err
+          ? Number((err as { statusCode?: unknown }).statusCode) || 500
+          : 500;
+      res.status(statusCode).json({
+        error: err instanceof Error ? err.message : "Could not record deed decision.",
+      });
+    }
+  });
+
   app.get("/api/admin/safety", requireAdmin, (_req: AuthedRequest, res: Response) => {
     const rows = db
       .prepare(
@@ -996,6 +1150,7 @@ async function startServer() {
   app.get("/api/ai/status", (_req: Request, res: Response) => {
     res.json({
       gemini: getGeminiHealthStatus(),
+      truthcheckProviders: getTruthCheckProviderConfig(),
       features: Object.values(AI_FEATURE_POLICIES).map((policy) => ({
         id: policy.id,
         label: policy.label,
@@ -1003,6 +1158,93 @@ async function startServer() {
         jsonMode: policy.jsonMode,
       })),
     });
+  });
+
+  app.post("/api/truthcheck/verify", truthcheckLimiter, async (req: Request, res: Response) => {
+    const t0 = Date.now();
+    const body = req.body as { claim?: unknown };
+    const claim = typeof body?.claim === "string" ? body.claim.trim() : "";
+
+    if (!claim) {
+      res.status(400).json({
+        error: "Please enter a statement or claim to verify.",
+      });
+      return;
+    }
+
+    if (claim.length > 5000) {
+      res.status(400).json({
+        error: "Claim is too long (maximum 5,000 characters). Please shorten it to the core statement.",
+      });
+      return;
+    }
+
+    const safety = runServerResponsibleInputCheck(claim);
+    if (!safety.allowed) {
+      recordAIMetric({
+        category: safety.flagCategory ?? "moderation_event",
+        feature: "truthcheck",
+        provider: "safety-engine",
+        latencyMs: Date.now() - t0,
+        success: true,
+        errorCategory: "safety_blocked",
+      });
+      res.status(200).json({
+        claim,
+        verdict: "UNVERIFIED",
+        verdictSummary: "TruthCheck paused checking this input for safety.",
+        claimCategory: "Paused by Safety Check",
+        searchQueryUsed: "",
+        whatSourcesSay: "No external sources queried.",
+        analysisConclusion: safety.safetyMessage ?? "Please speak with a trusted adult.",
+        conflictingSourcesNote: null,
+        missingEvidence: ["Safety review required."],
+        uncertainty: safety.safetyMessage ?? "Please talk with a trusted adult.",
+        sources: [],
+        independentSourceCount: 0,
+        providerStatuses: [],
+        checkedAt: new Date().toISOString(),
+        cacheHit: false,
+        expiresAt: new Date().toISOString(),
+        isTimeSensitive: false,
+        searchServiceUnavailable: false,
+      });
+      return;
+    }
+
+    try {
+      const result = await runTruthCheckPipeline(claim);
+      const latencyMs = Date.now() - t0;
+      const usedGoogleFactCheck = result.sources.some(
+        (s) => s.originProvider === "google_fact_check"
+      );
+
+      recordAIMetric({
+        category: result.searchServiceUnavailable ? "ai_failure" : "ai_request",
+        feature: "truthcheck",
+        provider: usedGoogleFactCheck ? "google-factcheck" : "web-search",
+        latencyMs,
+        success: !result.searchServiceUnavailable,
+        errorCategory: result.searchServiceUnavailable ? "network_error" : null,
+      });
+
+      res.setHeader("Cache-Control", "no-store");
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "TruthCheck search error";
+      writeSystemLog("error", "truthcheck", msg);
+      recordAIMetric({
+        category: "ai_failure",
+        feature: "truthcheck",
+        provider: "web-search",
+        latencyMs: Date.now() - t0,
+        success: false,
+        errorCategory: "server_error",
+      });
+      res.status(503).json({
+        error: "TruthCheck search service encountered a temporary error. Please try again.",
+      });
+    }
   });
 
   app.post("/api/gemini/reset-cooldown", aiLimiter, (_req: Request, res: Response) => {

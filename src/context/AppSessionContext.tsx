@@ -58,6 +58,30 @@ export interface RewardRecord {
   created_at: string;
 }
 
+export type DeedStatus = "APPROVED" | "PENDING" | "REJECTED";
+
+export interface DeedSubmission {
+  id: string;
+  user_id: string;
+  deed_text: string;
+  status: DeedStatus;
+  points_awarded: number;
+  suggested_points: number;
+  tier_label: string;
+  evaluation_reason: string;
+  encouraging_message: string;
+  assessment_source: string;
+  reviewed_by_admin_id: string | null;
+  reviewed_at: string | null;
+  created_at: string;
+}
+
+export interface SubmitDeedResult {
+  submission: DeedSubmission;
+  totalPoints: number;
+  isDuplicate: boolean;
+}
+
 interface AppSessionContextValue {
   user: SessionUser | null;
   isSignedIn: boolean;
@@ -66,11 +90,14 @@ interface AppSessionContextValue {
   lastReadDate: string | null;
   recentActivity: ActivityRecord[];
   rewardHistory: RewardRecord[];
+  deedHistory: DeedSubmission[];
   aiStatus: UnifiedAIStatus;
   activePage: UserPageId;
   setActivePage: (page: UserPageId) => void;
   setTheme: (theme: HeroTheme) => Promise<void>;
   refreshUserProfile: () => Promise<void>;
+  loadMyDeeds: () => Promise<void>;
+  submitGoodDeed: (deedText: string) => Promise<SubmitDeedResult>;
   loginUser: (username: string, password: string) => Promise<SessionUser>;
   registerUser: (username: string, displayName: string, password: string) => Promise<SessionUser>;
   logoutUser: () => Promise<void>;
@@ -103,6 +130,7 @@ export function AppSessionProvider({ children }: { children: React.ReactNode }) 
   const [guestUsedSubmissions, setGuestUsedSubmissions] = useState<string[]>([]);
   const [recentActivity, setRecentActivity] = useState<ActivityRecord[]>([]);
   const [rewardHistory, setRewardHistory] = useState<RewardRecord[]>([]);
+  const [deedHistory, setDeedHistory] = useState<DeedSubmission[]>([]);
   const [activePage, setActivePage] = useState<UserPageId>("home");
   const [aiStatus, setAiStatus] = useState<UnifiedAIStatus>(() => kindAIController.getStatus());
 
@@ -119,18 +147,32 @@ export function AppSessionProvider({ children }: { children: React.ReactNode }) 
     };
   }, []);
 
+  const loadMyDeeds = useCallback(async () => {
+    try {
+      const data = await apiRequest<{ deeds: DeedSubmission[] }>("/api/deeds/mine");
+      setDeedHistory(data.deeds);
+    } catch {
+      setDeedHistory([]);
+    }
+  }, []);
+
   const refreshUserProfile = useCallback(async () => {
     try {
-      const data = await apiRequest<{
-        user: SessionUser;
-        recentActivity: ActivityRecord[];
-        rewardHistory: RewardRecord[];
-      }>("/api/auth/me");
+      const [data, deedsRes] = await Promise.all([
+        apiRequest<{
+          user: SessionUser;
+          recentActivity: ActivityRecord[];
+          rewardHistory: RewardRecord[];
+        }>("/api/auth/me"),
+        apiRequest<{ deeds: DeedSubmission[] }>("/api/deeds/mine").catch(() => ({ deeds: [] })),
+      ]);
       setUser(data.user);
       setRecentActivity(data.recentActivity);
       setRewardHistory(data.rewardHistory);
+      setDeedHistory(deedsRes.deeds);
     } catch {
       setUser(null);
+      setDeedHistory([]);
     }
   }, []);
 
@@ -177,6 +219,7 @@ export function AppSessionProvider({ children }: { children: React.ReactNode }) 
     setUser(null);
     setRecentActivity([]);
     setRewardHistory([]);
+    setDeedHistory([]);
   }, []);
 
   const theme: HeroTheme = user?.theme ?? guestTheme;
@@ -376,6 +419,18 @@ export function AppSessionProvider({ children }: { children: React.ReactNode }) 
     [user, guestCompletedChallenges, guestPoints, refreshUserProfile, logLocalGuestActivity]
   );
 
+  const submitGoodDeed = useCallback(
+    async (deedText: string): Promise<SubmitDeedResult> => {
+      const res = await apiRequest<SubmitDeedResult>("/api/deeds/submit", {
+        method: "POST",
+        body: JSON.stringify({ deedText }),
+      });
+      await refreshUserProfile();
+      return res;
+    },
+    [refreshUserProfile]
+  );
+
   const value: AppSessionContextValue = useMemo(
     () => ({
       user,
@@ -385,11 +440,14 @@ export function AppSessionProvider({ children }: { children: React.ReactNode }) 
       lastReadDate,
       recentActivity,
       rewardHistory,
+      deedHistory,
       aiStatus,
       activePage,
       setActivePage,
       setTheme,
       refreshUserProfile,
+      loadMyDeeds,
+      submitGoodDeed,
       loginUser,
       registerUser,
       logoutUser,
@@ -407,10 +465,13 @@ export function AppSessionProvider({ children }: { children: React.ReactNode }) 
       lastReadDate,
       recentActivity,
       rewardHistory,
+      deedHistory,
       aiStatus,
       activePage,
       setTheme,
       refreshUserProfile,
+      loadMyDeeds,
+      submitGoodDeed,
       loginUser,
       registerUser,
       logoutUser,
