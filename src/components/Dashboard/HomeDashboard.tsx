@@ -145,9 +145,9 @@ export function HomeDashboard() {
       target: "kind-stories" as const,
     },
     {
-      title: "Rewards & Badges",
-      description: "Unlock badges, read daily quotes, and complete kindness challenges.",
-      buttonLabel: "Open Rewards",
+      title: "KindSprout & Rewards",
+      description: "Share your good deeds for smart points, unlock badges, and complete challenges.",
+      buttonLabel: "Open KindSprout",
       icon: Award,
       target: "rewards" as const,
     },

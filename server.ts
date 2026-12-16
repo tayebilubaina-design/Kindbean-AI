@@ -42,6 +42,7 @@ import {
 } from "./server/truthCheckService.ts";
 import {
   decidePendingDeed,
+  evaluateGoodDeedText,
   listAdminDeeds,
   listUserDeeds,
   submitDeedWithAtomicReward,
@@ -533,6 +534,31 @@ async function startServer() {
       );
       res.status(500).json({ error: "Could not process your good deed right now. Please try again." });
     }
+  });
+
+  app.post("/api/deeds/evaluate", rewardLimiter, (req: Request, res: Response) => {
+    const body = req.body as { deedText?: unknown };
+    const deedText = typeof body.deedText === "string" ? body.deedText.trim() : "";
+
+    if (deedText.length === 0) {
+      res.status(400).json({
+        error: "Please describe the kind deed you performed before submitting.",
+      });
+      return;
+    }
+
+    if (deedText.length > 1000) {
+      res.status(400).json({
+        error: "Please keep your good deed description within 1000 characters.",
+      });
+      return;
+    }
+
+    const evaluation = evaluateGoodDeedText(deedText);
+    res.json({
+      deedText,
+      evaluation,
+    });
   });
 
   app.get("/api/deeds/mine", requireAuth, (req: AuthedRequest, res: Response) => {

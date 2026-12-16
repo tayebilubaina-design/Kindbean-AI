@@ -128,6 +128,7 @@ export function AppSessionProvider({ children }: { children: React.ReactNode }) 
   const [guestLastReadDate, setGuestLastReadDate] = useState<string | null>(null);
   const [guestCompletedChallenges, setGuestCompletedChallenges] = useState<string[]>([]);
   const [guestUsedSubmissions, setGuestUsedSubmissions] = useState<string[]>([]);
+  const [guestUsedDeeds, setGuestUsedDeeds] = useState<string[]>([]);
   const [recentActivity, setRecentActivity] = useState<ActivityRecord[]>([]);
   const [rewardHistory, setRewardHistory] = useState<RewardRecord[]>([]);
   const [deedHistory, setDeedHistory] = useState<DeedSubmission[]>([]);
@@ -421,14 +422,125 @@ export function AppSessionProvider({ children }: { children: React.ReactNode }) 
 
   const submitGoodDeed = useCallback(
     async (deedText: string): Promise<SubmitDeedResult> => {
-      const res = await apiRequest<SubmitDeedResult>("/api/deeds/submit", {
+      if (user) {
+        const res = await apiRequest<SubmitDeedResult>("/api/deeds/submit", {
+          method: "POST",
+          body: JSON.stringify({ deedText }),
+        });
+        await refreshUserProfile();
+        return res;
+      }
+
+      const cleaned = deedText.trim().slice(0, 1000);
+      const normalized = cleaned
+        .toLowerCase()
+        .replace(/[’‘]/g, "'")
+        .replace(/[“”]/g, '"')
+        .replace(/[^a-z0-9\s']/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      const now = new Date().toISOString();
+
+      if (guestUsedDeeds.includes(normalized)) {
+        const dupSub: DeedSubmission = {
+          id: crypto.randomUUID(),
+          user_id: "guest",
+          deed_text: cleaned,
+          status: "REJECTED",
+          points_awarded: 0,
+          suggested_points: 0,
+          tier_label: "Duplicate Submission Blocked",
+          evaluation_reason:
+            "This exact deed was already submitted in your current session. Points cannot be awarded twice for the same deed.",
+          encouraging_message:
+            "Please share a new act of kindness you performed! Sign in on Profile to save points permanently.",
+          assessment_source:
+            "KindSprout Smart Evaluator (Text Assessment — Not Independently Verified)",
+          reviewed_by_admin_id: null,
+          reviewed_at: null,
+          created_at: now,
+        };
+        return {
+          submission: dupSub,
+          totalPoints: guestPoints,
+          isDuplicate: true,
+        };
+      }
+
+      const evalRes = await apiRequest<{
+        deedText: string;
+        evaluation: {
+          status: DeedStatus;
+          pointsAwarded: number;
+          suggestedPoints: number;
+          tierLabel: string;
+          evaluationReason: string;
+          encouragingMessage: string;
+          assessmentSource: string;
+        };
+      }>("/api/deeds/evaluate", {
         method: "POST",
-        body: JSON.stringify({ deedText }),
+        body: JSON.stringify({ deedText: cleaned }),
       });
-      await refreshUserProfile();
-      return res;
+
+      const ev = evalRes.evaluation;
+      const awarded = ev.status === "APPROVED" ? ev.pointsAwarded : 0;
+      if (ev.status === "APPROVED" || ev.status === "PENDING") {
+        setGuestUsedDeeds((prev) => [...prev, normalized]);
+      }
+
+      const nextTotal = guestPoints + awarded;
+      if (awarded > 0) {
+        setGuestPoints(nextTotal);
+        setRewardHistory((prev) => [
+          {
+            id: crypto.randomUUID(),
+            action_type: "kindsprout_deed",
+            points_delta: awarded,
+            reason: `KindSprout deed approved (+${awarded} pts, session)`,
+            created_at: now,
+          },
+          ...prev,
+        ]);
+      }
+
+      const guestSub: DeedSubmission = {
+        id: crypto.randomUUID(),
+        user_id: "guest",
+        deed_text: evalRes.deedText,
+        status: ev.status,
+        points_awarded: awarded,
+        suggested_points: ev.suggestedPoints,
+        tier_label: ev.tierLabel,
+        evaluation_reason: ev.evaluationReason,
+        encouraging_message:
+          awarded > 0
+            ? `${ev.encouragingMessage} (Sign in on Profile anytime to save points permanently.)`
+            : ev.encouragingMessage,
+        assessment_source: ev.assessmentSource,
+        reviewed_by_admin_id: null,
+        reviewed_at: null,
+        created_at: now,
+      };
+
+      setDeedHistory((prev) => [guestSub, ...prev]);
+      logLocalGuestActivity(
+        "KindSprout",
+        awarded > 0
+          ? `Good deed approved (+${awarded} session pts)`
+          : ev.status === "PENDING"
+          ? "Submitted deed for review (0 pts pending)"
+          : "Submitted deed note (0 pts)",
+        awarded > 0 ? "reward_earned" : "feature_opened"
+      );
+
+      return {
+        submission: guestSub,
+        totalPoints: nextTotal,
+        isDuplicate: false,
+      };
     },
-    [refreshUserProfile]
+    [user, guestUsedDeeds, guestPoints, refreshUserProfile, logLocalGuestActivity]
   );
 
   const value: AppSessionContextValue = useMemo(

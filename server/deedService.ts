@@ -68,13 +68,13 @@ const HELPFUL_ACTION_PATTERN =
   /\b(helped|explained|taught|assisted|comforted|listened|checked\s+on|supported|shared|invited|included|defended|stood\s+up\s+for|washed|cooked|carried|fixed|repaired|returned|prepared|walked|guided|tutored)\b/i;
 
 const BENEFICIARY_PATTERN =
-  /\b(classmate|friend|peer|teammate|student|sibling|brother|sister|mother|mom|mum|father|dad|parent|parents|family|grandma|grandmother|grandpa|grandfather|teacher|kid|child|children|neighbou?r|elderly|stranger|someone|anyone|person|people|team|group|dog|cat|animal|bird|park|school|classroom|home|house|household)\b/i;
+  /\b(classmate|friend|peer|teammate|student|sibling|brother|sister|mother|mom|mum|father|dad|parent|parents|family|grandma|grandmother|grandpa|grandfather|teacher|kid|child|children|neighbou?r|elderly|senior|old\s+(?:lady|man|woman|person)|stranger|someone|anyone|person|people|lady|woman|man|gentleman|passenger|owner|driver|cashier|worker|cousin|aunt|uncle|baby|toddler|team|group|dog|puppy|cat|kitten|animal|bird|park|school|classroom|home|house|household)\b/i;
 
 const SPECIFIC_DETAIL_PATTERN =
-  /\b(math|maths|science|english|history|homework|assignment|project|problem|question|notes|lesson|exam|test|study|studying|household\s+work|chores|dishes|kitchen|laundry|room|cleaning|groceries|bags|heavy|lunch|snack|food|water|book|books|pen|pencil|notebook|umbrella|seat|door|upset|sad|crying|lonely|left\s+out|nervous|worried|sick|injured|dropped|lost|wallet|keys|phone|computer|laptop|bicycle|bike|shoes)\b/i;
+  /\b(math|maths|science|english|history|homework|assignment|project|problem|question|notes|lesson|exam|test|study|studying|household\s+work|chores|dishes|kitchen|laundry|room|cleaning|groceries|bags|heavy|lunch|snack|food|water|book|books|pen|pencil|notebook|umbrella|seat|door|road|street|crosswalk|upset|sad|crying|lonely|left\s+out|nervous|worried|sick|injured|dropped|lost|wallet|keys|phone|computer|laptop|bicycle|bike|shoes)\b/i;
 
 const SMALL_GESTURE_PATTERN =
-  /\b(held\s+(the\s+)?door|opened\s+(the\s+)?door|gave\s+up\s+my\s+seat|offered\s+my\s+seat|thanked|thank[- ]you\s+note|smiled\s+at|complimented|cheered\s+up|encouraged|picked\s+up\s+.{1,25}\s+(dropped|fell)|turned\s+off\s+(the\s+)?lights|watered\s+(the\s+)?plants|fed\s+(our|the)\s+(pet|dog|cat|birds?))\b/i;
+  /\b(held\s+(the\s+)?door|opened\s+(the\s+)?door|gave\s+(?:up\s+)?my\s+seat|offered\s+my\s+seat|thanked|thank[- ]you\s+note|smiled\s+at|complimented|cheered\s+up|encouraged|picked\s+up\s+.{1,25}\s+(dropped|fell)|turned\s+off\s+(the\s+)?lights|watered\s+(the\s+)?plants|fed\s+(our|the)\s+(pet|dog|cat|birds?))\b/i;
 
 const VAGUE_ONLY_PATTERN =
   /\b(helped\s+(someone|a\s+person|my\s+friend|today|out)|did\s+(a\s+)?(good|kind|nice)\s+(deed|thing)|was\s+(helpful|kind|nice)|something\s+(nice|good|kind))\b/i;

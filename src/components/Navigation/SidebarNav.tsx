@@ -25,7 +25,7 @@ const NAV_LINKS: Array<{
   { id: "truthcheck", label: "TruthCheck", icon: FileCheck2 },
   { id: "kindness-lab", label: "Kindness Lab", icon: Sparkles },
   { id: "kind-stories", label: "Kind Stories", icon: BookOpen },
-  { id: "rewards", label: "Rewards", icon: Award },
+  { id: "rewards", label: "KindSprout & Rewards", icon: Award },
   { id: "activity", label: "My Activity", icon: Activity },
   { id: "profile", label: "Profile", icon: UserCircle2 },
 ];

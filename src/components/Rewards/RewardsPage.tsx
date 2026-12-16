@@ -114,11 +114,6 @@ export function RewardsPage() {
     if (e) e.preventDefault();
     if (deedSubmittingRef.current) return;
 
-    if (!isSignedIn) {
-      setDeedError("Please sign in on your Profile to submit a good deed and earn saved KindSprout points.");
-      return;
-    }
-
     const trimmed = deedText.trim();
     if (!trimmed) {
       setDeedError("Please describe the kind deed you performed before submitting.");
@@ -309,17 +304,17 @@ export function RewardsPage() {
         </div>
 
         {!isSignedIn && (
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-700">
             <span>
-              Sign in on your Profile to submit good deeds, verify kindness points safely, and save
-              your KindSprout submission history.
+              Guest Explorer mode active: your good deeds are evaluated immediately for session
+              points. Sign in on Profile anytime to save points &amp; history permanently.
             </span>
             <button
               type="button"
               onClick={() => setActivePage("profile")}
-              className={`rounded-xl px-4 py-2 text-xs font-semibold whitespace-nowrap ${primaryBtn}`}
+              className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-800 whitespace-nowrap hover:bg-slate-100"
             >
-              Sign In / Create Account
+              Sign In / Profile
             </button>
           </div>
         )}
@@ -445,11 +440,7 @@ export function RewardsPage() {
             </span>
           </div>
 
-          {!isSignedIn ? (
-            <p className="mt-2 text-xs text-slate-500">
-              Sign in to view your submitted good deeds, review decisions, and earned points.
-            </p>
-          ) : deedHistory.length === 0 ? (
+          {deedHistory.length === 0 ? (
             <p className="mt-2 text-xs text-slate-500">
               No deeds submitted yet. Describe a kind action above to earn your first KindSprout
               points!
