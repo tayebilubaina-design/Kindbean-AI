@@ -248,12 +248,18 @@ export async function checkCachedWebLLMModels(
   if (typeof window === "undefined" || !("caches" in window)) {
     return result;
   }
-  const { hasModelInCache } = await import("@mlc-ai/web-llm");
-  for (const model of WEBLLM_MODELS) {
-    const resolvedId = resolveActualWebLLMModelId(model, shaderF16Supported);
-    try {
-      result[model.id] = await hasModelInCache(resolvedId);
-    } catch {
+  try {
+    const { hasModelInCache } = await import("@mlc-ai/web-llm");
+    for (const model of WEBLLM_MODELS) {
+      const resolvedId = resolveActualWebLLMModelId(model, shaderF16Supported);
+      try {
+        result[model.id] = await hasModelInCache(resolvedId);
+      } catch {
+        result[model.id] = false;
+      }
+    }
+  } catch {
+    for (const model of WEBLLM_MODELS) {
       result[model.id] = false;
     }
   }

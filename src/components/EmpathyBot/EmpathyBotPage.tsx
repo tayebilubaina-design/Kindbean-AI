@@ -95,6 +95,16 @@ export function EmpathyBotPage() {
     setErrorMsg(null);
   };
 
+  const handleModeToggle = async (nextSecret: boolean) => {
+    if (nextSecret === secretMode) return;
+    kindAIController.stopGeneration();
+    await kindAIController.resetConversation();
+    setSecretMode(nextSecret);
+    setMessages([]);
+    setStreamingText("");
+    setErrorMsg(null);
+  };
+
   const handleEnableLocalChat = async () => {
     await kindAIController.loadWebLLM();
   };
@@ -117,7 +127,7 @@ export function EmpathyBotPage() {
           <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 p-1">
             <button
               type="button"
-              onClick={() => setSecretMode(false)}
+              onClick={() => void handleModeToggle(false)}
               className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
                 !secretMode ? "bg-white text-slate-900 shadow-xs" : "text-slate-600"
               }`}
@@ -126,7 +136,7 @@ export function EmpathyBotPage() {
             </button>
             <button
               type="button"
-              onClick={() => setSecretMode(true)}
+              onClick={() => void handleModeToggle(true)}
               className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
                 secretMode ? "bg-white text-slate-900 shadow-xs" : "text-slate-600"
               }`}
@@ -139,21 +149,42 @@ export function EmpathyBotPage() {
 
         <CloudAIConsentBanner secretMode={secretMode} />
 
-        {/* Optional on-device WebLLM backup prompt */}
-        {aiStatus.webllm.status !== "READY" && (
+        {/* Honest on-device WebLLM status & activation banner */}
+        {aiStatus.webllm.status === "READY" ? (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-xs text-emerald-950">
+            <span>
+              <strong>Local Neural AI Ready:</strong> {aiStatus.webllm.selectedModel.displayName}{" "}
+              is initialized on WebGPU and ready to generate original replies.
+            </span>
+            <span className="rounded-lg border border-emerald-200 bg-white px-2.5 py-1 font-mono text-[11px] font-semibold text-emerald-700">
+              {aiStatus.webllm.initializationStatus}
+            </span>
+          </div>
+        ) : (
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-700">
             <div>
               {aiStatus.webllm.status === "LOADING" ? (
                 <span>
-                  Preparing local WebLLM backup on your device ({aiStatus.webllm.progress}%)...
+                  {aiStatus.webllm.lifecycleState === "Downloading"
+                    ? `Downloading ${aiStatus.webllm.selectedModel.displayName} (${aiStatus.webllm.progress}%)...`
+                    : `Initializing ${aiStatus.webllm.selectedModel.displayName} on WebGPU (${aiStatus.webllm.progress}%)...`}
+                </span>
+              ) : aiStatus.webllm.status === "ERROR" ? (
+                <span className="text-rose-800">
+                  <strong>WebLLM error:</strong>{" "}
+                  {aiStatus.webllm.error ?? "Initialization failed."} Active mode:{" "}
+                  <strong>{aiStatus.primaryProviderLabel}</strong>.
                 </span>
               ) : aiStatus.webllm.status === "UNAVAILABLE" ? (
                 <span>
-                  Local WebLLM isn&apos;t supported on this browser; KindBean will use{" "}
-                  {aiStatus.gemini.status === "READY"
-                    ? "Google Gemini (Primary AI)"
-                    : "its built-in friendly helper"}
-                  .
+                  Local WebLLM isn&apos;t supported on this browser; active mode:{" "}
+                  <strong>{aiStatus.primaryProviderLabel}</strong>.
+                </span>
+              ) : aiStatus.webllm.downloadStatus === "Cached" ? (
+                <span>
+                  <strong>{aiStatus.webllm.selectedModel.displayName}</strong> is downloaded &amp;
+                  cached on your device, but not initialized into GPU memory yet. Active mode:{" "}
+                  <strong>{aiStatus.primaryProviderLabel}</strong>.
                 </span>
               ) : (
                 <span>
@@ -169,7 +200,11 @@ export function EmpathyBotPage() {
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 whitespace-nowrap shrink-0"
               >
                 <Sparkles className="h-3.5 w-3.5" />
-                Turn On Local WebLLM Backup
+                {aiStatus.webllm.status === "ERROR"
+                  ? "Retry WebLLM Initialisation"
+                  : aiStatus.webllm.downloadStatus === "Cached"
+                  ? `Initialise Cached ${aiStatus.webllm.selectedModel.displayName}`
+                  : "Turn On Local WebLLM Backup"}
               </button>
             )}
           </div>

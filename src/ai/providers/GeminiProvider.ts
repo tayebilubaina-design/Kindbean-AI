@@ -102,40 +102,78 @@ export class GeminiProvider {
 
   async initialize(): Promise<boolean> {
     try {
-      const res = await fetch("/api/health");
-      if (!res.ok) {
-        this.serverConnected = false;
-        this.serverConfigured = false;
-        return false;
+      let data: {
+        serverConnected?: boolean;
+        configured?: boolean;
+        available?: boolean;
+        model?: string;
+        cooldownRemainingSec?: number;
+        cooldownReason?: "QUOTA_EXCEEDED" | "RATE_LIMITED" | null;
+        lastErrorCategory?: string | null;
+        lastErrorMessage?: string | null;
+      } | null = null;
+
+      const aiStatusRes = await fetch("/api/ai/status", { cache: "no-store" }).catch(() => null);
+      if (aiStatusRes?.ok) {
+        const body = (await aiStatusRes.json()) as { gemini?: typeof data };
+        if (body?.gemini) {
+          data = body.gemini;
+        }
       }
-      const data = (await res.json()) as {
-        geminiServerConnected?: boolean;
-        geminiAvailable?: boolean;
-        geminiModel?: string;
-        geminiCooldownRemainingSec?: number;
-        geminiCooldownReason?: "QUOTA_EXCEEDED" | "RATE_LIMITED" | null;
-        geminiLastErrorCategory?: string | null;
-        geminiLastErrorMessage?: string | null;
-      };
-      this.serverConnected = data.geminiServerConnected ?? true;
-      this.serverConfigured = Boolean(data.geminiAvailable);
-      if (data.geminiModel) {
-        this.modelName = data.geminiModel;
+
+      if (!data) {
+        const healthRes = await fetch("/api/health", { cache: "no-store" });
+        if (!healthRes.ok) {
+          this.serverConnected = false;
+          this.serverConfigured = false;
+          return false;
+        }
+        const h = (await healthRes.json()) as {
+          geminiServerConnected?: boolean;
+          geminiAvailable?: boolean;
+          geminiApiReady?: boolean;
+          geminiModel?: string;
+          geminiCooldownRemainingSec?: number;
+          geminiCooldownReason?: "QUOTA_EXCEEDED" | "RATE_LIMITED" | null;
+          geminiLastErrorCategory?: string | null;
+          geminiLastErrorMessage?: string | null;
+        };
+        data = {
+          serverConnected: h.geminiServerConnected,
+          configured: h.geminiAvailable,
+          available: h.geminiApiReady,
+          model: h.geminiModel,
+          cooldownRemainingSec: h.geminiCooldownRemainingSec,
+          cooldownReason: h.geminiCooldownReason,
+          lastErrorCategory: h.geminiLastErrorCategory,
+          lastErrorMessage: h.geminiLastErrorMessage,
+        };
       }
-      if (typeof data.geminiCooldownRemainingSec === "number" && data.geminiCooldownRemainingSec > 0) {
-        this.cooldownUntil = Date.now() + data.geminiCooldownRemainingSec * 1000;
-        this.lastErrorCode = data.geminiCooldownReason ?? "QUOTA_EXCEEDED";
+
+      this.serverConnected = data.serverConnected ?? true;
+      this.serverConfigured = Boolean(data.configured);
+      if (data.model) {
+        this.modelName = data.model;
+      }
+      if (typeof data.cooldownRemainingSec === "number" && data.cooldownRemainingSec > 0) {
+        this.cooldownUntil = Date.now() + data.cooldownRemainingSec * 1000;
+        this.lastErrorCode = data.cooldownReason ?? "QUOTA_EXCEEDED";
         this.lastErrorCategory =
-          data.geminiLastErrorCategory ??
+          data.lastErrorCategory ??
           (this.lastErrorCode === "RATE_LIMITED" ? "rate_limited" : "quota_exceeded");
         this.lastErrorMessage =
-          data.geminiLastErrorMessage ??
+          data.lastErrorMessage ??
           (this.lastErrorCode === "RATE_LIMITED"
             ? "Gemini rate limit pause is active. KindBean is using backup AI."
             : "Gemini quota exceeded. KindBean paused Gemini calls to avoid repeated errors.");
-      } else if (data.geminiLastErrorCategory && this.serverConfigured && data.geminiLastErrorMessage) {
-        this.lastErrorCategory = data.geminiLastErrorCategory;
-        this.lastErrorMessage = data.geminiLastErrorMessage;
+      } else if (data.lastErrorCategory && this.serverConfigured && data.lastErrorMessage) {
+        this.lastErrorCategory = data.lastErrorCategory;
+        this.lastErrorMessage = data.lastErrorMessage;
+      } else if (this.serverConfigured && !data.lastErrorCategory) {
+        this.cooldownUntil = 0;
+        this.lastErrorCode = null;
+        this.lastErrorCategory = null;
+        this.lastErrorMessage = null;
       }
       return this.serverConfigured;
     } catch {
@@ -225,14 +263,6 @@ export class GeminiProvider {
       status = "UNAVAILABLE";
       lifecycleState = "Not installed";
       detail = "Server GEMINI_API_KEY is not configured — using local AI or built-in helper.";
-    } else if (this.consentDecision === "declined") {
-      status = "BASIC MODE";
-      lifecycleState = "Unavailable";
-      detail = "Paused by your privacy choice — keeping text local or in Built-in Helper.";
-    } else if (this.consentDecision === "unset") {
-      status = "BASIC MODE";
-      lifecycleState = "Unavailable";
-      detail = "Available as Primary AI once you allow sending tool text to Gemini on the server.";
     } else if (isOffline) {
       status = "UNAVAILABLE";
       lifecycleState = "Unavailable";
@@ -243,6 +273,14 @@ export class GeminiProvider {
       detail =
         this.lastErrorMessage ??
         "Gemini temporarily paused after an error — using backup AI.";
+    } else if (this.consentDecision === "declined") {
+      status = "BASIC MODE";
+      lifecycleState = "Unavailable";
+      detail = "Paused by your privacy choice — keeping text local or in Built-in Helper.";
+    } else if (this.consentDecision === "unset") {
+      status = "BASIC MODE";
+      lifecycleState = "Unavailable";
+      detail = "Server API key is configured — click Allow Google Gemini to enable cloud replies.";
     } else {
       status = "READY";
       lifecycleState = "Ready";

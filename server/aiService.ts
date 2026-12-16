@@ -501,7 +501,7 @@ export async function executeCentralAI(req: Request, res: Response): Promise<voi
     return;
   }
 
-  const sanitizedMessages = body.messages
+  const rawFiltered = body.messages
     .filter(
       (m): m is IncomingChatMessage =>
         Boolean(m) &&
@@ -509,11 +509,22 @@ export async function executeCentralAI(req: Request, res: Response): Promise<voi
         typeof m.content === "string" &&
         m.content.trim().length > 0
     )
-    .slice(-20)
-    .map((m) => ({
-      role: m.role === "assistant" ? ("model" as const) : ("user" as const),
-      parts: [{ text: m.content.trim().slice(0, 8000) }],
-    }));
+    .slice(-20);
+
+  const sanitizedMessages: Array<{ role: "user" | "model"; parts: Array<{ text: string }> }> = [];
+  for (const m of rawFiltered) {
+    const role: "user" | "model" = m.role === "assistant" ? "model" : "user";
+    const text = m.content.trim().slice(0, 8000);
+    if (sanitizedMessages.length === 0 && role === "model") {
+      continue;
+    }
+    const last = sanitizedMessages[sanitizedMessages.length - 1];
+    if (last && last.role === role) {
+      last.parts[0].text = `${last.parts[0].text}\n\n${text}`.slice(0, 8000);
+    } else {
+      sanitizedMessages.push({ role, parts: [{ text }] });
+    }
+  }
 
   if (sanitizedMessages.length === 0) {
     recordAIMetric({

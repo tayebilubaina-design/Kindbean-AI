@@ -45,6 +45,7 @@ export type ActiveProviderKey =
   | "safety";
 
 const AUTO_SWITCH_STORAGE_KEY = "kindbean_auto_switch";
+const PREFERRED_PROVIDER_STORAGE_KEY = "kindbean_preferred_provider";
 
 function readAutoSwitchSetting(): boolean {
   if (typeof window === "undefined") return true;
@@ -66,12 +67,41 @@ function writeAutoSwitchSetting(enabled: boolean): void {
   }
 }
 
+function readPreferredProviderSetting(): PreferredAIProvider {
+  if (typeof window === "undefined") return "auto";
+  try {
+    const val = window.localStorage.getItem(PREFERRED_PROVIDER_STORAGE_KEY);
+    if (
+      val === "auto" ||
+      val === "gemini" ||
+      val === "transformers" ||
+      val === "webllm" ||
+      val === "basic"
+    ) {
+      return val;
+    }
+  } catch {
+    // Ignore storage error
+  }
+  return "auto";
+}
+
+function writePreferredProviderSetting(provider: PreferredAIProvider): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(PREFERRED_PROVIDER_STORAGE_KEY, provider);
+  } catch {
+    // Ignore storage error
+  }
+}
+
 export interface UnifiedAIStatus {
   preferredProvider: PreferredAIProvider;
   autoSwitchEnabled: boolean;
   activeModeLabel: string;
   primaryProviderLabel: string;
   overallStatus: AIProviderStatusCode;
+  canGenerate: boolean;
   cloudConsentDecision: CloudConsentDecision;
   isOnline: boolean;
   lastRouterNotice: string | null;
@@ -81,6 +111,17 @@ export interface UnifiedAIStatus {
   wasmAvailable: boolean;
   webgpuAvailable: boolean;
   lastError: string | null;
+}
+
+export interface ProviderTestResult {
+  requestedTarget: PreferredAIProvider;
+  providerKey: ActiveProviderKey;
+  modelName: string;
+  success: boolean;
+  isAiGenerated: boolean;
+  latencyMs: number;
+  outputText: string;
+  errorMessage?: string;
 }
 
 export interface UnifiedKindScanOutput {
@@ -227,12 +268,17 @@ export class KindBeanAIRouter {
   readonly transformers = new TransformersProvider();
   readonly webllm = new WebLLMProvider();
 
-  private preferredProvider: PreferredAIProvider = "auto";
+  private preferredProvider: PreferredAIProvider = readPreferredProviderSetting();
   private autoSwitchEnabled = readAutoSwitchSetting();
   private lastError: string | null = null;
   private lastRouterNotice: string | null = null;
   private listeners = new Set<(status: UnifiedAIStatus) => void>();
   private onlineBound = false;
+  private initialized = false;
+
+  constructor() {
+    this.webllm.setOnStateChange(() => this.notify());
+  }
 
   subscribe(listener: (status: UnifiedAIStatus) => void): () => void {
     this.listeners.add(listener);
@@ -255,16 +301,28 @@ export class KindBeanAIRouter {
       window.addEventListener("online", () => this.notify());
       window.addEventListener("offline", () => this.notify());
     }
+    this.webllm.setOnStateChange(() => this.notify());
+
     await Promise.all([
-      this.webllm.checkHardwareAndCache(),
+      this.webllm.checkHardwareAndCache(true),
       this.transformers.checkBrowserCache(),
       this.gemini.initialize(),
     ]);
     this.notify();
+
+    if (!this.initialized) {
+      this.initialized = true;
+      // If user previously loaded a WebLLM model and its weights remain cached, re-initialize it automatically across page refresh
+      void this.webllm.autoRestoreIfCached(() => this.notify()).then(() => {
+        this.notify();
+      });
+    }
   }
 
   setPreferredProvider(provider: PreferredAIProvider | "auto-local"): void {
-    this.preferredProvider = provider === "auto-local" ? "auto" : provider;
+    const next: PreferredAIProvider = provider === "auto-local" ? "auto" : provider;
+    this.preferredProvider = next;
+    writePreferredProviderSetting(next);
     this.lastRouterNotice = null;
     this.notify();
   }
@@ -406,12 +464,13 @@ export class KindBeanAIRouter {
   private buildFallbackExplanation(
     geminiReason: string | null,
     chosenProvider: ActiveProviderKey,
-    needsGenerativeModel: boolean
+    needsGenerativeModel: boolean,
+    webllmReason: string | null = null
   ): string | undefined {
     if (chosenProvider === "gemini") return undefined;
 
     if (this.preferredProvider === "basic") {
-      return "Basic Mode selected manually — using Built-in Helper without calling AI models.";
+      return "Basic Mode selected manually — using Built-in Non-AI Helper without calling AI models.";
     }
 
     if (chosenProvider === "webllm") {
@@ -431,11 +490,20 @@ export class KindBeanAIRouter {
     // Basic non-AI fallback
     const localStateHints: string[] = [];
     const w = this.webllm.getState();
-    const t = this.transformers.getState();
 
-    if (needsGenerativeModel) {
+    if (webllmReason) {
+      localStateHints.push(`WebLLM error: ${webllmReason}`);
+    } else if (needsGenerativeModel) {
       if (w.status === "UNAVAILABLE") {
         localStateHints.push("this device does not support WebLLM");
+      } else if (w.status === "LOADING") {
+        localStateHints.push(`WebLLM is still initializing (${w.progress}%)`);
+      } else if (w.status === "ERROR") {
+        localStateHints.push(w.error ?? "WebLLM failed to initialize");
+      } else if (w.downloadStatus === "Cached" && !this.webllm.isReady()) {
+        localStateHints.push(
+          `${w.selectedModel.displayName} is cached on device but not initialized in GPU memory yet`
+        );
       } else if (!this.webllm.isReady()) {
         localStateHints.push("WebLLM model is not downloaded/loaded");
       }
@@ -446,16 +514,16 @@ export class KindBeanAIRouter {
       if (w.status === "UNAVAILABLE") {
         localStateHints.push("device does not support WebLLM");
       } else if (!this.webllm.isReady()) {
-        localStateHints.push("WebLLM is not loaded");
+        localStateHints.push(w.error ?? "WebLLM is not initialized");
       }
     }
 
     const prefix = geminiReason ? `${geminiReason} ` : "";
     const detail =
       localStateHints.length > 0
-        ? `No AI provider is active (${localStateHints.join("; ")}).`
+        ? `No neural AI provider generated this reply (${localStateHints.join("; ")}).`
         : "No AI provider is currently available.";
-    return `${prefix}${detail} Showing Built-in Non-AI guidance so you can keep using KindBean.`;
+    return `${prefix}${detail} Showing Built-in Non-AI Guidance (Smart Rules).`;
   }
 
   private getEffectiveProviderOrder(taskKind: "classification" | "generation"): {
@@ -507,9 +575,12 @@ export class KindBeanAIRouter {
     const w = this.webllm.getState();
     const g = this.gemini.getState();
     const isOnline = typeof navigator === "undefined" ? true : navigator.onLine !== false;
+    const webllmActuallyReady = this.webllm.isReady();
+    const geminiActuallyReady = this.gemini.isReady();
+    const transformersActuallyReady = this.transformers.isReady();
 
     const anyLoading = t.status === "LOADING" || w.status === "LOADING";
-    const anyReady = g.status === "READY" || w.status === "READY" || t.status === "READY";
+    const anyReady = geminiActuallyReady || webllmActuallyReady || transformersActuallyReady;
     const anyError = g.status === "ERROR" || w.status === "ERROR" || t.status === "ERROR";
 
     let overallStatus: AIProviderStatusCode = "BASIC MODE";
@@ -517,27 +588,34 @@ export class KindBeanAIRouter {
     else if (anyReady) overallStatus = "READY";
     else if (anyError) overallStatus = "ERROR";
 
-    let primaryProviderLabel = "Built-in Non-AI Helper";
+    let primaryProviderLabel = "Built-in Non-AI Guidance (Smart Rules)";
     if (this.preferredProvider === "basic") {
-      primaryProviderLabel = "Built-in Non-AI Helper (Manual)";
-    } else if (this.preferredProvider === "webllm" && w.status === "READY") {
+      primaryProviderLabel = "Built-in Non-AI Guidance (Manual)";
+    } else if (this.preferredProvider === "webllm" && webllmActuallyReady) {
       primaryProviderLabel = `WebLLM (${w.selectedModel.displayName})`;
-    } else if (this.preferredProvider === "transformers" && t.status === "READY") {
-      primaryProviderLabel = "Transformers.js Local";
-    } else if (g.status === "READY") {
-      primaryProviderLabel = "Google Gemini (Primary AI)";
-    } else if (w.status === "READY") {
+    } else if (this.preferredProvider === "transformers" && transformersActuallyReady) {
+      primaryProviderLabel = "Transformers.js Local Classifier";
+    } else if (geminiActuallyReady) {
+      primaryProviderLabel = `Google Gemini (${g.modelName})`;
+    } else if (webllmActuallyReady) {
       primaryProviderLabel = `WebLLM Backup (${w.selectedModel.displayName})`;
-    } else if (t.status === "READY") {
-      primaryProviderLabel = "Transformers.js Backup (Classification)";
+    } else if (transformersActuallyReady) {
+      primaryProviderLabel = "Transformers.js Backup (Classification Only)";
     }
 
     const activeParts: string[] = [];
-    if (g.status === "READY") activeParts.push("Gemini Primary");
-    if (t.status === "READY") activeParts.push("Transformers.js");
-    if (w.status === "READY") activeParts.push("WebLLM Local");
+    if (geminiActuallyReady) activeParts.push("Gemini Primary");
+    if (transformersActuallyReady) activeParts.push("Transformers.js");
+    if (webllmActuallyReady) activeParts.push(`WebLLM (${w.selectedModel.displayName})`);
     const activeModeLabel =
-      activeParts.length > 0 ? activeParts.join(" · ") : "Built-in Helper (No AI Model Active)";
+      activeParts.length > 0 ? activeParts.join(" · ") : "Built-in Non-AI Guidance (No Neural Model Active)";
+
+    const derivedLastError =
+      w.error ||
+      g.lastErrorMessage ||
+      t.error ||
+      this.lastError ||
+      null;
 
     return {
       preferredProvider: this.preferredProvider,
@@ -545,6 +623,7 @@ export class KindBeanAIRouter {
       activeModeLabel,
       primaryProviderLabel,
       overallStatus,
+      canGenerate: geminiActuallyReady || webllmActuallyReady,
       cloudConsentDecision: g.consentDecision,
       isOnline,
       lastRouterNotice: this.lastRouterNotice,
@@ -553,7 +632,198 @@ export class KindBeanAIRouter {
       gemini: g,
       wasmAvailable: typeof WebAssembly !== "undefined",
       webgpuAvailable: Boolean(w.hardware?.adapterAvailable),
-      lastError: this.lastError,
+      lastError: derivedLastError,
+    };
+  }
+
+  async testProvider(
+    target: PreferredAIProvider,
+    promptText = "Say one warm, supportive sentence to help a student who feels nervous before a class presentation."
+  ): Promise<ProviderTestResult> {
+    const cleanPrompt = promptText.trim() || "Hello KindBean, please say one kind sentence.";
+    const t0 = performance.now();
+
+    if (target === "auto") {
+      const res = await this.generateEmpathyResponse({
+        messages: [{ role: "user", content: cleanPrompt }],
+      });
+      const latencyMs = Math.round(performance.now() - t0);
+      const isAi = res.providerKey === "gemini" || res.providerKey === "webllm";
+      return {
+        requestedTarget: "auto",
+        providerKey: res.providerKey,
+        modelName: res.modeUsed,
+        success: isAi,
+        isAiGenerated: isAi,
+        latencyMs,
+        outputText: res.text,
+        ...(res.fallbackNotice ? { errorMessage: res.fallbackNotice } : {}),
+      };
+    }
+
+    if (target === "gemini") {
+      const gState = this.gemini.getState();
+      if (!this.gemini.isReady()) {
+        return {
+          requestedTarget: "gemini",
+          providerKey: "gemini",
+          modelName: gState.modelName,
+          success: false,
+          isAiGenerated: false,
+          latencyMs: Math.round(performance.now() - t0),
+          outputText: "",
+          errorMessage: this.formatGeminiUnavailableReason().message,
+        };
+      }
+      try {
+        const res = await this.gemini.generate({
+          feature: "custom",
+          systemInstruction: EMPATHYBOT_SYSTEM_PROMPT,
+          messages: [{ role: "user", content: cleanPrompt }],
+        });
+        this.notify();
+        return {
+          requestedTarget: "gemini",
+          providerKey: "gemini",
+          modelName: res.modelId,
+          success: Boolean(res.text),
+          isAiGenerated: true,
+          latencyMs: Math.round(performance.now() - t0),
+          outputText: res.text,
+        };
+      } catch (err) {
+        this.notify();
+        const msg = err instanceof Error ? err.message : "Gemini inference failed.";
+        return {
+          requestedTarget: "gemini",
+          providerKey: "gemini",
+          modelName: gState.modelName,
+          success: false,
+          isAiGenerated: false,
+          latencyMs: Math.round(performance.now() - t0),
+          outputText: "",
+          errorMessage: msg,
+        };
+      }
+    }
+
+    if (target === "webllm") {
+      const wState = this.webllm.getState();
+      if (!this.webllm.isReady()) {
+        const reason =
+          wState.status === "UNAVAILABLE"
+            ? wState.error ?? "WebGPU is unavailable on this browser."
+            : wState.status === "LOADING"
+            ? `WebLLM is currently initializing (${wState.progress}%). Wait for Ready state.`
+            : wState.error
+            ? wState.error
+            : wState.downloadStatus === "Cached"
+            ? `${wState.selectedModel.displayName} is cached on device but not initialized yet. Click Initialise Cached Model.`
+            : `${wState.selectedModel.displayName} is not downloaded/initialized yet.`;
+        return {
+          requestedTarget: "webllm",
+          providerKey: "webllm",
+          modelName: wState.selectedModel.displayName,
+          success: false,
+          isAiGenerated: false,
+          latencyMs: Math.round(performance.now() - t0),
+          outputText: "",
+          errorMessage: reason,
+        };
+      }
+      try {
+        await this.webllm.resetConversation().catch(() => {});
+        const res = await this.webllm.generate({
+          systemInstruction: EMPATHYBOT_SYSTEM_PROMPT,
+          messages: [{ role: "user", content: cleanPrompt }],
+          maxTokens: 180,
+          temperature: 0.65,
+        });
+        this.notify();
+        return {
+          requestedTarget: "webllm",
+          providerKey: "webllm",
+          modelName: `${wState.selectedModel.displayName} (${res.modelId})`,
+          success: Boolean(res.text),
+          isAiGenerated: true,
+          latencyMs: Math.round(performance.now() - t0),
+          outputText: res.text,
+        };
+      } catch (err) {
+        this.notify();
+        const msg = err instanceof Error ? err.message : "WebLLM inference failed.";
+        return {
+          requestedTarget: "webllm",
+          providerKey: "webllm",
+          modelName: wState.selectedModel.displayName,
+          success: false,
+          isAiGenerated: false,
+          latencyMs: Math.round(performance.now() - t0),
+          outputText: "",
+          errorMessage: msg,
+        };
+      }
+    }
+
+    if (target === "transformers") {
+      if (!this.transformers.isReady()) {
+        return {
+          requestedTarget: "transformers",
+          providerKey: "transformers",
+          modelName: "Transformers.js ONNX (Not Loaded)",
+          success: false,
+          isAiGenerated: false,
+          latencyMs: Math.round(performance.now() - t0),
+          outputText: "",
+          errorMessage:
+            "Transformers.js models are not loaded yet. Download/load them first (used for sentiment & tone classification, not open chat).",
+        };
+      }
+      try {
+        const [sent, labels] = await Promise.all([
+          this.transformers.classifySentiment(cleanPrompt),
+          this.transformers.classifyLabels(cleanPrompt, [
+            "supportive and kind",
+            "seeking encouragement",
+            "unkind or blaming",
+          ]),
+        ]);
+        const summary = [
+          sent ? `Sentiment: ${sent.label} (${Math.round(sent.score * 100)}%)` : "Sentiment: N/A",
+          labels ? `Top Tone: ${labels.topLabel} (${Math.round(labels.topScore * 100)}%)` : "Tone: N/A",
+        ].join("\n");
+        return {
+          requestedTarget: "transformers",
+          providerKey: "transformers",
+          modelName: "DistilBERT SST-2 + MobileBERT MNLI",
+          success: true,
+          isAiGenerated: true,
+          latencyMs: Math.round(performance.now() - t0),
+          outputText: summary,
+        };
+      } catch (err) {
+        return {
+          requestedTarget: "transformers",
+          providerKey: "transformers",
+          modelName: "Transformers.js ONNX",
+          success: false,
+          isAiGenerated: false,
+          latencyMs: Math.round(performance.now() - t0),
+          outputText: "",
+          errorMessage: err instanceof Error ? err.message : "Transformers.js classification failed.",
+        };
+      }
+    }
+
+    const basicOut = runBasicChatFallback(cleanPrompt);
+    return {
+      requestedTarget: "basic",
+      providerKey: "basic",
+      modelName: "KindBean Smart Rules (Non-AI)",
+      success: true,
+      isAiGenerated: false,
+      latencyMs: Math.round(performance.now() - t0),
+      outputText: basicOut,
     };
   }
 
@@ -746,6 +1016,7 @@ export class KindBeanAIRouter {
     }
 
     // 3. WebLLM local generative backup (if preferred or ready when Gemini unavailable)
+    let webllmReason: string | null = null;
     if (order.tryWebLLM && this.webllm.isReady() && this.preferredProvider !== "transformers") {
       const prompt = [
         "Examine this message carefully:",
@@ -801,12 +1072,14 @@ export class KindBeanAIRouter {
             sentimentSignal,
             zeroShotHint,
             providerKey: "webllm",
-            modeUsed: "WebLLM Local Backup",
+            modeUsed: `WebLLM Local AI (${this.webllm.getState().selectedModel.displayName})`,
             fallbackNotice: notice,
             isBasicFallback: false,
           };
         }
+        webllmReason = "WebLLM returned an incomplete JSON structure.";
       } catch (err) {
+        webllmReason = err instanceof Error ? err.message : "WebLLM KindScan failed.";
         void emitTelemetry({
           category: "ai_failure",
           feature: "kindscan",
@@ -814,7 +1087,7 @@ export class KindBeanAIRouter {
           latencyMs: performance.now() - t0,
           success: false,
           errorCategory: "inference_error",
-          errorMessage: err instanceof Error ? err.message : "KindScan WebLLM failed",
+          errorMessage: webllmReason,
         });
       }
     }
@@ -864,7 +1137,7 @@ export class KindBeanAIRouter {
     const fallback = runBasicKindScan(message, contextText);
     const hasTransformers = Boolean(sentimentSignal || zeroShotHint);
     const chosen: ActiveProviderKey = hasTransformers ? "transformers" : "basic";
-    const notice = this.buildFallbackExplanation(geminiReason, chosen, false);
+    const notice = this.buildFallbackExplanation(geminiReason, chosen, false, webllmReason);
     this.lastRouterNotice = notice ?? null;
     this.notify();
 
@@ -992,6 +1265,7 @@ export class KindBeanAIRouter {
     const baseline = runBasicVerifyAndEarn(message, sentiment);
 
     // 3. WebLLM local generative backup (if preferred or ready)
+    let webllmReason: string | null = null;
     if (order.tryWebLLM && this.webllm.isReady() && this.preferredProvider !== "transformers") {
       const prompt = [
         "Verify whether this student sentence is positive/kind or negative/unkind, and correct it if negative:",
@@ -1053,12 +1327,14 @@ export class KindBeanAIRouter {
             tip: KindSafetyEngine.filterOutput(parsed.tip ?? baseline.tip).text,
             sentimentSignal,
             providerKey: "webllm",
-            modeUsed: "WebLLM Local Backup",
+            modeUsed: `WebLLM Local AI (${this.webllm.getState().selectedModel.displayName})`,
             fallbackNotice: notice,
             isBasicFallback: false,
           };
         }
+        webllmReason = "WebLLM returned an incomplete JSON structure.";
       } catch (err) {
+        webllmReason = err instanceof Error ? err.message : "Verify & Earn WebLLM failed.";
         void emitTelemetry({
           category: "ai_failure",
           feature: "verify_and_earn",
@@ -1066,7 +1342,7 @@ export class KindBeanAIRouter {
           latencyMs: performance.now() - t0,
           success: false,
           errorCategory: "inference_error",
-          errorMessage: err instanceof Error ? err.message : "Verify & Earn WebLLM failed",
+          errorMessage: webllmReason,
         });
       }
     }
@@ -1128,7 +1404,7 @@ export class KindBeanAIRouter {
     }
 
     const chosen: ActiveProviderKey = sentimentSignal ? "transformers" : "basic";
-    const notice = this.buildFallbackExplanation(geminiReason, chosen, false);
+    const notice = this.buildFallbackExplanation(geminiReason, chosen, false, webllmReason);
     this.lastRouterNotice = notice ?? null;
     this.notify();
 
@@ -1464,6 +1740,7 @@ export class KindBeanAIRouter {
     }
 
     // 2. Advanced Local AI Backup: WebLLM (never Transformers.js for chat!)
+    let webllmReason: string | null = null;
     if (order.tryWebLLM && this.webllm.isReady()) {
       try {
         const res = await this.webllm.generate({
@@ -1486,12 +1763,16 @@ export class KindBeanAIRouter {
         return {
           text: checked.text,
           providerKey: "webllm",
-          modeUsed: "WebLLM Local Backup",
+          modeUsed: `WebLLM Local AI (${this.webllm.getState().selectedModel.displayName})`,
           fallbackNotice: notice,
           isBasicFallback: false,
           stoppedEarly: res.stoppedEarly,
         };
       } catch (err) {
+        webllmReason =
+          err instanceof Error ? err.message : "WebLLM empathy chat failed during generation.";
+        this.lastError = webllmReason;
+        this.notify();
         void emitTelemetry({
           category: "ai_failure",
           feature,
@@ -1499,12 +1780,12 @@ export class KindBeanAIRouter {
           latencyMs: performance.now() - t0,
           success: false,
           errorCategory: "inference_error",
-          errorMessage: err instanceof Error ? err.message : "WebLLM empathy chat failed",
+          errorMessage: webllmReason,
         });
       }
     }
 
-    // If preferred WebLLM wasn't ready and autoSwitch is on, try Gemini
+    // If preferred WebLLM wasn't ready (or failed) and autoSwitch is on, try Gemini
     if (order.tryGemini && this.preferredProvider === "webllm") {
       if (this.gemini.isReady()) {
         try {
@@ -1518,8 +1799,10 @@ export class KindBeanAIRouter {
           return {
             text: checked.text,
             providerKey: "gemini",
-            modeUsed: "Google Gemini (Fallback)",
-            fallbackNotice: "WebLLM is not loaded yet — switched automatically to Google Gemini.",
+            modeUsed: `Google Gemini (${this.gemini.getState().modelName})`,
+            fallbackNotice: webllmReason
+              ? `WebLLM failed (${webllmReason}) — switched automatically to Google Gemini.`
+              : "WebLLM is not loaded yet — switched automatically to Google Gemini.",
             isBasicFallback: false,
             stoppedEarly: res.stoppedEarly,
           };
@@ -1531,13 +1814,13 @@ export class KindBeanAIRouter {
       }
     }
 
-    // 3. Honest Built-in Non-AI Guide
-    const basicText = runBasicChatFallback(latest);
+    // 3. Honest Built-in Non-AI Guide (Smart Rules)
+    const basicText = runBasicChatFallback(latest, options.messages);
     options.onToken?.(basicText);
     const notice =
       this.preferredProvider === "transformers" && !this.autoSwitchEnabled
-        ? "Transformers.js is for classification, not generative conversation. Showing Built-in Guide."
-        : this.buildFallbackExplanation(geminiReason, "basic", true);
+        ? "Transformers.js is for classification, not generative conversation. Showing Built-in Non-AI Guidance."
+        : this.buildFallbackExplanation(geminiReason, "basic", true, webllmReason);
     this.lastRouterNotice = notice ?? null;
     this.notify();
 
@@ -1547,13 +1830,13 @@ export class KindBeanAIRouter {
       provider: "basic",
       latencyMs: performance.now() - t0,
       success: true,
-      fallbackUsed: Boolean(geminiReason),
+      fallbackUsed: Boolean(geminiReason || webllmReason),
     });
 
     return {
       text: basicText,
       providerKey: "basic",
-      modeUsed: "Built-in Non-AI Helper",
+      modeUsed: "Built-in Non-AI Guidance (Smart Rules)",
       fallbackNotice: notice,
       isBasicFallback: true,
       stoppedEarly: false,
@@ -1775,6 +2058,7 @@ export class KindBeanAIRouter {
     }
 
     // 2. WebLLM local generative backup
+    let webllmReason: string | null = null;
     if (order.tryWebLLM && this.webllm.isReady()) {
       try {
         const res = await this.webllm.generate({
@@ -1800,12 +2084,13 @@ export class KindBeanAIRouter {
           body: checked.text,
           reflectionPrompt: "What would you do in this character's shoes?",
           providerKey: "webllm",
-          modeUsed: "WebLLM Local Backup",
+          modeUsed: `WebLLM Local AI (${this.webllm.getState().selectedModel.displayName})`,
           fallbackNotice: notice,
           isBasicFallback: false,
         };
-      } catch {
-        // Fall through
+      } catch (err) {
+        webllmReason = err instanceof Error ? err.message : "WebLLM story generation failed.";
+        this.notify();
       }
     }
 
@@ -1818,7 +2103,9 @@ export class KindBeanAIRouter {
             systemInstruction: STORY_GENERATOR_SYSTEM_PROMPT,
             messages: [{ role: "user", content: storyPrompt }],
           });
-          const notice = "WebLLM is not loaded yet — switched automatically to Google Gemini.";
+          const notice = webllmReason
+            ? `WebLLM failed (${webllmReason}) — switched automatically to Google Gemini.`
+            : "WebLLM is not loaded yet — switched automatically to Google Gemini.";
           this.lastRouterNotice = notice;
           this.notify();
           const checked = KindSafetyEngine.filterOutput(res.text);
@@ -1840,7 +2127,7 @@ export class KindBeanAIRouter {
     }
 
     // 3. Honest Curated Story
-    const notice = this.buildFallbackExplanation(geminiReason, "basic", true);
+    const notice = this.buildFallbackExplanation(geminiReason, "basic", true, webllmReason);
     this.lastRouterNotice = notice ?? null;
     this.notify();
     void emitTelemetry({
@@ -1849,14 +2136,14 @@ export class KindBeanAIRouter {
       provider: "basic",
       latencyMs: performance.now() - t0,
       success: true,
-      fallbackUsed: Boolean(geminiReason),
+      fallbackUsed: Boolean(geminiReason || webllmReason),
     });
     return {
       title: `The Group Chat Pause (${topic})`,
       body: "Maya noticed a screenshot of a classmate's messy art sketch being laughed at in an after-school chat. Her thumb hovered over a laughing emoji just to fit in, then she paused and remembered how embarrassed she felt last semester when someone teased her science presentation.\n\nInstead of piling on, Maya sent a quick private message to her classmate saying she loved the creative idea behind the sketch, and politely steered the group chat back to tomorrow's homework checklist. Two other classmates followed her lead and dropped the joke.\n\nBy choosing a quiet act of courage online, Maya didn't start an argument—she changed the mood of the whole room in thirty seconds.",
       reflectionPrompt: "How can one small message shift the tone of a group chat?",
       providerKey: "basic",
-      modeUsed: "Built-in Curated Story",
+      modeUsed: "Built-in Curated Story (Non-AI)",
       fallbackNotice: notice,
       isBasicFallback: true,
     };

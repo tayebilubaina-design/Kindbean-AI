@@ -1,9 +1,11 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useState } from "react";
 import {
   ArrowLeft,
+  CheckCircle2,
   Cloud,
   Cpu,
   Download,
+  FlaskConical,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
@@ -15,6 +17,7 @@ import {
 import {
   kindBeanAIRouter,
   type PreferredAIProvider,
+  type ProviderTestResult,
 } from "../../ai/KindBeanAIRouter";
 import {
   TRANSFORMERS_CLASSIFIER_MODEL,
@@ -25,16 +28,39 @@ import { WEBLLM_MODELS } from "../../services/models";
 
 export function AIControlCentrePage() {
   const { aiStatus, setActivePage } = useAppSession();
+  const [testTarget, setTestTarget] = useState<PreferredAIProvider>(aiStatus.preferredProvider);
+  const [testPrompt, setTestPrompt] = useState(
+    "Say one warm, supportive sentence to help a student who feels nervous before a class presentation."
+  );
+  const [testingModel, setTestingModel] = useState(false);
+  const [testResult, setTestResult] = useState<ProviderTestResult | null>(null);
 
   useEffect(() => {
     void kindBeanAIRouter.refreshWebLLMHardware(true);
   }, []);
 
+  useEffect(() => {
+    setTestTarget(aiStatus.preferredProvider);
+  }, [aiStatus.preferredProvider]);
+
+  const handleRunModelTest = async () => {
+    if (testingModel) return;
+    setTestingModel(true);
+    try {
+      const res = await kindBeanAIRouter.testProvider(testTarget, testPrompt);
+      setTestResult(res);
+    } finally {
+      setTestingModel(false);
+    }
+  };
+
   const lifecycleBadgeColor = (state: string) => {
     switch (state) {
       case "Ready":
+      case "Generating":
         return "text-emerald-700 bg-emerald-50 border-emerald-200";
       case "Downloading":
+      case "Initializing":
       case "Loading":
         return "text-sky-700 bg-sky-50 border-sky-200";
       case "Failed":
@@ -195,6 +221,120 @@ export function AIControlCentrePage() {
             <p className="mt-1 text-[11px] text-slate-500">
               Switches automatically if Gemini quota runs out or a connection drops.
             </p>
+          </div>
+        </div>
+
+        {/* Live Diagnostics & Test Selected Model Panel */}
+        <div className="mt-5 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-xs">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div>
+              <span className="text-slate-500">Can Generate AI Responses:</span>{" "}
+              <span
+                className={`ml-1 inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-semibold ${
+                  aiStatus.canGenerate
+                    ? "bg-emerald-100 text-emerald-800"
+                    : "bg-amber-100 text-amber-900"
+                }`}
+              >
+                {aiStatus.canGenerate ? "Yes (Neural AI Active)" : "No (Fallback Only)"}
+              </span>
+            </div>
+            <div>
+              <span className="text-slate-500">WebLLM State:</span>{" "}
+              <span className="font-semibold text-slate-900">
+                {aiStatus.webllm.downloadStatus} / {aiStatus.webllm.initializationStatus}
+              </span>
+            </div>
+            <div>
+              <span className="text-slate-500">Last Error:</span>{" "}
+              <span className={aiStatus.lastError ? "font-medium text-rose-700" : "text-slate-700"}>
+                {aiStatus.lastError ?? "None"}
+              </span>
+            </div>
+          </div>
+
+          <div className="mt-4 border-t border-slate-200 pt-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 font-semibold text-slate-900">
+                <FlaskConical className="h-4 w-4 text-sky-700" />
+                <span>Live Model Inference Test</span>
+              </div>
+              <span className="text-[11px] text-slate-500">
+                Sends a real prompt to verify whether the selected provider generates a genuine response.
+              </span>
+            </div>
+
+            <div className="mt-2.5 flex flex-col gap-2 sm:flex-row">
+              <select
+                aria-label="Provider to test"
+                value={testTarget}
+                onChange={(e) => setTestTarget(e.target.value as PreferredAIProvider)}
+                className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 sm:w-52"
+              >
+                <option value="auto">Active Route ({aiStatus.preferredProvider})</option>
+                <option value="gemini">Google Gemini ({aiStatus.gemini.modelName})</option>
+                <option value="webllm">WebLLM ({aiStatus.webllm.selectedModel.displayName})</option>
+                <option value="transformers">Transformers.js (Classifier)</option>
+                <option value="basic">Built-in Non-AI Helper</option>
+              </select>
+              <input
+                type="text"
+                value={testPrompt}
+                onChange={(e) => setTestPrompt(e.target.value)}
+                placeholder="Enter a short test prompt..."
+                className="flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-sky-500 focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={testingModel || !testPrompt.trim()}
+                onClick={() => void handleRunModelTest()}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-700 disabled:bg-slate-300 whitespace-nowrap"
+              >
+                <FlaskConical className="h-3.5 w-3.5" />
+                {testingModel ? "Testing..." : "Test Selected Model"}
+              </button>
+            </div>
+
+            {testResult && (
+              <div
+                className={`mt-3 rounded-xl border p-3.5 text-xs ${
+                  testResult.success && testResult.isAiGenerated
+                    ? "border-emerald-200 bg-emerald-50/70 text-slate-900"
+                    : testResult.success
+                    ? "border-amber-200 bg-amber-50/70 text-slate-900"
+                    : "border-rose-200 bg-rose-50/70 text-rose-950"
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 font-semibold">
+                    {testResult.success && testResult.isAiGenerated ? (
+                      <CheckCircle2 className="h-4 w-4 text-emerald-700" />
+                    ) : (
+                      <ShieldAlert className="h-4 w-4 text-amber-800" />
+                    )}
+                    <span>
+                      {testResult.isAiGenerated
+                        ? "Real AI Inference Succeeded"
+                        : testResult.success
+                        ? "Non-AI Fallback Response"
+                        : "Model Test Failed / Unavailable"}
+                    </span>
+                  </div>
+                  <span className="font-mono text-[11px] text-slate-600 tabular-nums">
+                    Provider: {testResult.providerKey} · Model: {testResult.modelName} ·{" "}
+                    {testResult.latencyMs} ms
+                  </span>
+                </div>
+                {testResult.errorMessage && (
+                  <p className="mt-1.5 font-medium text-rose-800">{testResult.errorMessage}</p>
+                )}
+                {testResult.outputText && (
+                  <div className="mt-2 rounded-lg border border-slate-200 bg-white p-2.5 text-slate-800 whitespace-pre-wrap">
+                    {testResult.outputText}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
       </section>
@@ -442,7 +582,26 @@ export function AIControlCentrePage() {
 
         {hw && (
           <div className="mt-4 rounded-2xl border border-slate-100 bg-slate-50 p-3.5 text-xs text-slate-700">
-            <div className="font-semibold text-slate-900">{hw.headline}</div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-semibold text-slate-900">{hw.headline}</div>
+              <div className="flex flex-wrap gap-2 font-mono text-[11px]">
+                <span className="rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-slate-700">
+                  Download: {aiStatus.webllm.downloadStatus}
+                </span>
+                <span className="rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-slate-700">
+                  Init: {aiStatus.webllm.initializationStatus}
+                </span>
+                <span
+                  className={`rounded-lg border px-2 py-0.5 ${
+                    aiStatus.webllm.canGenerate
+                      ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                      : "border-slate-200 bg-white text-slate-600"
+                  }`}
+                >
+                  Can Generate: {aiStatus.webllm.canGenerate ? "Yes" : "No"}
+                </span>
+              </div>
+            </div>
             <p className="mt-0.5 text-slate-600">{hw.summary}</p>
             {hw.deviceMemoryGB !== null && (
               <p className="mt-1 text-[11px] text-slate-500">
@@ -529,7 +688,11 @@ export function AIControlCentrePage() {
             >
               <Download className="h-3.5 w-3.5" />
               {aiStatus.webllm.status === "READY"
-                ? "WebLLM Ready"
+                ? `WebLLM Ready (${aiStatus.webllm.selectedModel.displayName})`
+                : aiStatus.webllm.status === "ERROR"
+                ? aiStatus.webllm.cachedModels[aiStatus.webllm.selectedModel.id]
+                  ? `Retry Cached Model (${aiStatus.webllm.selectedModel.displayName})`
+                  : `Retry Download & Initialise (${aiStatus.webllm.selectedModel.displayName})`
                 : aiStatus.webllm.cachedModels[aiStatus.webllm.selectedModel.id]
                 ? `Initialise Cached Model (${aiStatus.webllm.selectedModel.displayName})`
                 : `Download & Initialise (~${aiStatus.webllm.selectedModel.estimatedDownloadMB} MB)`}

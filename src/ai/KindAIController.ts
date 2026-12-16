@@ -5,6 +5,7 @@ export {
   kindBeanAIRouter as kindAIController,
   type ActiveProviderKey,
   type PreferredAIProvider,
+  type ProviderTestResult,
   type UnifiedAIStatus,
   type UnifiedKindScanOutput,
   type UnifiedRewriteOutput,

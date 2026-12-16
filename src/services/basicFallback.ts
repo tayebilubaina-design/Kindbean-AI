@@ -138,45 +138,103 @@ function rewriteDraftClause(input: string): {
   };
 }
 
-export function runBasicChatFallback(userMessage: string): string {
-  const lower = userMessage.toLowerCase();
+export function runBasicChatFallback(
+  userMessage: string,
+  recentHistory: Array<{ role: "user" | "assistant"; content: string }> = []
+): string {
+  const cleaned = userMessage.trim().replace(/\s+/g, " ");
+  const lower = cleaned.toLowerCase();
+  const topicExtract = extractCleanTopic(cleaned).slice(0, 90);
+  const previousUserTurns = recentHistory.filter((m) => m.role === "user").length;
+  const header = "[Built-in Non-AI Guidance — Smart Rules (No Neural AI Active)]";
 
-  if (/\b(apolog|sorry|mistake|mess(ed)? up|forgive)\b/.test(lower)) {
+  if (/^(hi|hello|hey|good\s+(morning|afternoon|evening)|how\s+are\s+you|what's\s+up|sup)[!?. ]*$/i.test(cleaned)) {
     return [
-      "Basic Mode Guide (no neural model loaded yet):",
-      "A clear, respectful apology usually works best in three short steps:",
-      "1. Own what happened without making excuses ('I interrupted you during group work').",
-      "2. Acknowledge how it may have affected the other person ('That wasn't fair to your idea').",
-      "3. Share what you'll do differently next time ('Next time I'll wait until you finish and ask what you think').",
-      "Load WebLLM, Transformers.js, or Gemini in AI Engine Setup for personalized generative responses.",
+      header,
+      "Hello! I'm glad you checked in.",
+      "Right now KindBean is using deterministic Smart Rules (not a neural AI model), so I can share structured tips if you tell me what's on your mind—such as a group project disagreement, apologizing after a heated chat, presentation nerves, or setting a friendly boundary.",
+      "For open-ended conversational AI, make sure WebLLM or Gemini is initialized in AI Control Centre.",
     ].join("\n\n");
   }
 
-  if (/\b(bully|mean|teas|exclud|left out|group chat|rumor)\b/.test(lower)) {
+  if (/\b(pick\s+sides|two\s+friends|caught\s+in\s+the\s+middle|between\s+friends|argument)\b/.test(lower)) {
     return [
-      "Basic Mode Guide (no neural model loaded yet):",
-      "When someone is unkind online or in a group chat, pausing before replying helps protect your peace:",
-      "• Save screenshots if something crosses the line into harassment.",
-      "• Avoid piling on or forwarding hurtful messages.",
-      "• Talk with a trusted friend, parent, or school counsellor if it keeps happening.",
-      "Load a local WebLLM model in AI Engine Setup to brainstorm tailored responses.",
+      header,
+      "Being asked to pick sides between two friends is tough because you care about both of them.",
+      "1. Stay neutral calmly: \"I care about both of you, so I don't want to take sides or talk behind anyone's back.\"",
+      "2. Listen without repeating rumors back and forth.",
+      "3. Encourage them to cool off or talk directly with each other when ready.",
     ].join("\n\n");
   }
 
-  if (/\b(team|group project|partner|class|teacher|homework|stress|worry|nervous)\b/.test(lower)) {
+  if (/\b(apolog|sorry|mistake|snap(ped)?|mess(ed)? up|forgive|feel\s+bad)\b/.test(lower)) {
     return [
-      "Basic Mode Guide (no neural model loaded yet):",
-      "School projects and everyday worries feel lighter when broken into small, concrete steps:",
-      "• Name one specific goal for the next 15 minutes.",
-      "• In group work, use 'I' statements like 'I can finish the slides if you'd like to check the research.'",
-      "• If stress feels heavy for several days, check in with a parent, teacher, or school counsellor.",
+      header,
+      `For the situation you mentioned${topicExtract ? ` ("${topicExtract}")` : ""}, a clear, respectful apology usually works best in three short steps:`,
+      "1. Own what happened directly without excuses (\"I snapped earlier and that wasn't fair\").",
+      "2. Acknowledge how it may have affected the other person.",
+      "3. Share what you'll do differently next time, and give them space to reply.",
     ].join("\n\n");
   }
+
+  if (/\b(bully|mean|teas|exclud|left\s+out|group\s+chat|rumor|laughing\s+at)\b/.test(lower)) {
+    return [
+      header,
+      `When unkindness or exclusion comes up${topicExtract ? ` around "${topicExtract}"` : ""}, pausing before reacting protects your peace:`,
+      "• Don't pile on or forward screenshots that embarrass someone.",
+      "• Save evidence privately if harassment keeps happening.",
+      "• Reach out privately to check on someone being teased, and loop in a parent, teacher, or counsellor if it persists.",
+    ].join("\n\n");
+  }
+
+  if (/\b(present|speech|nervous|anxious|scared|worried|stage|test|exam)\b/.test(lower)) {
+    return [
+      header,
+      `Feeling nervous before ${topicExtract || "a big moment"} is completely normal—your brain is just gearing up to care.`,
+      "• Slow your breathing (4 seconds in, 6 seconds out) right before you start.",
+      "• Focus only on your opening two sentences so momentum takes over.",
+      "• Picture one supportive listener in the room rather than worrying about everyone at once.",
+    ].join("\n\n");
+  }
+
+  if (/\b(team|group\s+project|partner|slides?|homework|assignment|teammate|not\s+helping)\b/.test(lower)) {
+    return [
+      header,
+      `Addressing ${topicExtract || "group work"} works much better with calm \"I\" statements than blame:`,
+      "• Try: \"Hey, I want to make sure we finish on time—I can take this section if you'd like to handle the next part.\"",
+      "• Agree on one small deadline for today instead of waiting until the last night.",
+      "• If a teammate still won't respond, check in politely with your teacher early.",
+    ].join("\n\n");
+  }
+
+  if (/\b(say\s+no|decline|boundary|pressure|uncomfortable|copy|cheat)\b/.test(lower)) {
+    return [
+      header,
+      `Setting a clear, friendly boundary about ${topicExtract || "what makes you uncomfortable"} doesn't require being rude:`,
+      "• Keep it short and steady: \"Thanks for asking, I'm not comfortable with that—how about we try another way?\"",
+      "• You don't need to over-apologize for protecting your time or honesty.",
+    ].join("\n\n");
+  }
+
+  if (/\b(sad|upset|lonely|stress|overwhelm|cry|bad\s+day|mad\s+at)\b/.test(lower)) {
+    return [
+      header,
+      `I hear that things feel heavy right now${topicExtract ? ` with "${topicExtract}"` : ""}.`,
+      "• Give yourself a quick 5-minute break away from screens or heated chats.",
+      "• Put the feeling into one honest sentence before deciding who to message.",
+      "• If the stress lasts for several days, talking with a parent, trusted teacher, or school counsellor genuinely helps.",
+    ].join("\n\n");
+  }
+
+  const followUpNote =
+    previousUserTurns > 1
+      ? ` (Turn ${previousUserTurns} in this chat — Smart Rules works best with short specific scenarios since no neural AI is currently active.)`
+      : "";
 
   return [
-    "KindBean is currently running in Basic Mode (deterministic educational guide — no neural AI model is loaded).",
-    "I can still share structured tips on friendship, apologies, teamwork, online kindness, and school worries, and all Kindness Lab, Verify & Earn, and TruthCheck workflows remain available.",
-    "To generate original, conversational replies locally in your browser, open AI Control Centre and load WebLLM (or Transformers.js / Gemini).",
+    header,
+    `Smart Rules cannot generate open-ended conversational AI for "${topicExtract || cleaned.slice(0, 70)}", because no neural AI model is active right now.${followUpNote}`,
+    "You can try sharing a specific school, friendship, apology, or boundary situation for structured tips—or open AI Control Centre to verify why WebLLM or Gemini isn't active.",
   ].join("\n\n");
 }
 

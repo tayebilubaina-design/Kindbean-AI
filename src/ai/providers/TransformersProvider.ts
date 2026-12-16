@@ -11,8 +11,10 @@ export type ModelLifecycleState =
   | "Not installed"
   | "Not downloaded"
   | "Downloading"
+  | "Initializing"
   | "Loading"
   | "Ready"
+  | "Generating"
   | "Failed"
   | "Unavailable";
 
