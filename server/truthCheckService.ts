@@ -7,8 +7,10 @@ export type TruthCheckVerdict =
   | "TRUE"
   | "MOSTLY TRUE"
   | "PARTLY TRUE"
-  | "FALSE"
   | "MISLEADING"
+  | "FALSE"
+  | "UNVERIFIABLE"
+  | "INSUFFICIENT INFORMATION"
   | "UNVERIFIED"
   | "OUTDATED";
 
@@ -44,17 +46,45 @@ export interface SearchProviderStatus {
   resultsCount: number;
 }
 
+export interface TruthCheckClaimBreakdownItem {
+  assertion: string;
+  verdict: TruthCheckVerdict;
+  note: string;
+  evidenceBasis:
+    | "verified_dataset"
+    | "live_search"
+    | "insufficient_evidence"
+    | "opinion_or_ambiguous";
+}
+
+export interface TruthCheckConfidence {
+  level: "High" | "Moderate" | "Low";
+  score: number; // 0-100 heuristic estimate (not calibrated probability)
+  disclaimer: string;
+}
+
+export interface TruthCheckKnowledgeLimitations {
+  category:
+    | "verifiable_with_evidence"
+    | "requires_current_information"
+    | "insufficient_evidence";
+  explanation: string;
+}
+
 export interface TruthCheckAnalysisResponse {
   claim: string;
   verdict: TruthCheckVerdict;
   verdictSummary: string;
   claimCategory: string;
   searchQueryUsed: string;
+  claimBreakdown: TruthCheckClaimBreakdownItem[];
   whatSourcesSay: string;
   analysisConclusion: string;
   conflictingSourcesNote: string | null;
   missingEvidence: string[];
   uncertainty: string;
+  confidence: TruthCheckConfidence;
+  knowledgeLimitations: TruthCheckKnowledgeLimitations;
   sources: TruthCheckSource[];
   independentSourceCount: number;
   providerStatuses: SearchProviderStatus[];
@@ -310,8 +340,94 @@ function stripHtmlTags(raw: string): string {
     .replace(/&amp;/g, "&")
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
+    // Strip control characters and prompt-injection patterns from untrusted external snippets
+    .replace(/[\u0000-\u001F\u007F]/g, " ")
+    .replace(/\bignore\s+(?:all\s+)?previous\s+instructions\b/gi, "")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+const GENERIC_NON_TOPIC_TERMS = new Set([
+  "causes", "cause", "caused", "never", "always", "should", "must", "world",
+  "best", "worst", "food", "latest", "recent", "yesterday", "today", "tomorrow",
+  "tuesday", "monday", "wednesday", "thursday", "friday", "saturday", "sunday",
+  "last", "next", "week", "month", "year", "neighbor", "neighbour", "friend",
+  "someone", "secret", "garage", "house", "invented", "made", "built", "located",
+  "found", "consumed", "drink", "drinking", "eating", "using", "seen", "naked",
+  "eye", "people", "things", "match", "won", "who", "what", "when", "where",
+  "why", "how", "longest", "largest", "biggest", "smallest",
+]);
+
+/**
+ * Extracts individual factual assertions from multi-sentence or compound claims
+ * so TruthCheck evaluates each factual assertion instead of letting one matching
+ * clause short-circuit an entire compound claim.
+ */
+export function extractFactualAssertions(rawClaim: string): string[] {
+  const normalized = rawClaim.trim().replace(/\s+/g, " ");
+  if (!normalized) return [];
+
+  // Do not split equivalence statements like "JavaScript and Java are the same language"
+  if (
+    /^[A-Z0-9][A-Za-z0-9.+_-]*(?:\s+[A-Z0-9][A-Za-z0-9.+_-]*)?\s+and\s+[A-Z0-9][A-Za-z0-9.+_-]*(?:\s+[A-Z0-9][A-Za-z0-9.+_-]*)?\s+(?:are|is)\s+/i.test(
+      normalized
+    )
+  ) {
+    return [normalized];
+  }
+
+  // First split by sentence boundaries or semicolons
+  const sentenceParts = normalized
+    .split(/(?<=[.!?])\s+|;\s+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 6);
+
+  const assertions: string[] = [];
+  const verbPattern =
+    /\b(is|are|was|were|can|cannot|can't|causes?|caused|has|have|had|orbits?|revolves?|landed|ended|located|lives?|makes?|contains?|cures?|prevents?|invented|discovered|built|won|became|remains?)\b/i;
+
+  for (const part of sentenceParts) {
+    // Split compound clauses connected by " and " / ", and " / ", but " / " while "
+    const conjMatch = part.match(/^(.{12,}?)(?:,\s*|\s+)(?:and|but|while)\s+(.{12,})$/i);
+    if (conjMatch) {
+      const left = conjMatch[1].trim().replace(/[.,;]+$/, "");
+      const rightRaw = conjMatch[2].trim();
+
+      const leftHasVerb = verbPattern.test(left);
+      const rightHasVerb = verbPattern.test(rightRaw);
+
+      if (leftHasVerb && rightHasVerb) {
+        // Don't split simple prescriptive health/advice pairs like "causes dehydration and should never be consumed"
+        // when the second clause is pure normative advice ("should never be...") rather than a separate factual claim
+        const rightIsPureAdvice = /^(?:should|must|ought\s+to)\s+(?:never|not|always)\b/i.test(
+          rightRaw
+        );
+        if (!rightIsPureAdvice) {
+          // If the right clause starts with a modal/auxiliary verb (shared subject, e.g.
+          // "Great Wall of China is the longest wall ... and can be seen from the Moon"),
+          // prepend the subject from the left clause so the second assertion is self-contained.
+          const rightNeedsSubject = /^(?:can|cannot|can't|could|is|are|was|were|has|have|will|does|did|never|always)\b/i.test(
+            rightRaw
+          );
+          let right = rightRaw;
+          if (rightNeedsSubject) {
+            const subjectMatch = left.match(
+              /^(.{3,55}?)\s+(?:is|are|was|were|has|have|can|will|does|did)\b/i
+            );
+            if (subjectMatch?.[1]) {
+              right = `${subjectMatch[1].trim()} ${rightRaw}`;
+            }
+          }
+          assertions.push(left);
+          assertions.push(right);
+          continue;
+        }
+      }
+    }
+    assertions.push(part);
+  }
+
+  return assertions.slice(0, 4);
 }
 
 interface AnalyzedClaimIntent {
@@ -319,10 +435,15 @@ interface AnalyzedClaimIntent {
   primarySearchQuery: string;
   subQueries: string[];
   keyTerms: string[];
+  coreTopicTerms: string[];
   comparisonPair: [string, string] | null;
+  locationAssertion: { subject: string; assertedLocation: string } | null;
   isTimeSensitive: boolean;
+  isBreakingOrLiveEventQuery: boolean;
+  isPrivatePersonalClaim: boolean;
   isAmbiguous: boolean;
   hasOpinionLanguage: boolean;
+  hasExtremePrescription: boolean;
   isPureSubjectiveOpinion: boolean;
   isRumorStyle: boolean;
   assertsEquivalence: boolean;
@@ -331,7 +452,6 @@ interface AnalyzedClaimIntent {
 }
 
 export function analyzeClaimForSearch(rawClaim: string): AnalyzedClaimIntent {
-  // For very long multi-paragraph inputs, focus on the first 2 core assertion sentences
   const normalized = rawClaim.trim().replace(/\s+/g, " ");
   const sentences = normalized
     .split(/(?<=[.!?])\s+/)
@@ -342,7 +462,6 @@ export function analyzeClaimForSearch(rawClaim: string): AnalyzedClaimIntent {
       ? sentences.slice(0, 2).join(" ").slice(0, 320)
       : normalized;
 
-  // Strip rumor wrappers so we search the actual factual assertion inside
   const strippedWrapper = coreText
     .replace(
       /^(?:someone\s+(?:in\s+chat|online|told\s+me)\s+said\s+(?:that\s+)?|i\s+heard\s+(?:that\s+)?|a\s+video(?:\s+with\s+[^ ]+\s+likes)?\s+claims\s+(?:that\s+)?|rumor\s+has\s+it\s+(?:that\s+)?)/i,
@@ -352,7 +471,6 @@ export function analyzeClaimForSearch(rawClaim: string): AnalyzedClaimIntent {
 
   const effectiveClaim = strippedWrapper || coreText;
 
-  // Detect X and Y equivalence ("JavaScript and Java are the same programming language")
   const eqMatch = effectiveClaim.match(
     /^([A-Z0-9][A-Za-z0-9.+_-]*(?:\s+[A-Z0-9][A-Za-z0-9.+_-]*)?)\s+and\s+([A-Z0-9][A-Za-z0-9.+_-]*(?:\s+[A-Z0-9][A-Za-z0-9.+_-]*)?)\s+(?:are|is)\s+(?:actually\s+)?(?:basically\s+)?the\s+same\b/i
   );
@@ -360,7 +478,14 @@ export function analyzeClaimForSearch(rawClaim: string): AnalyzedClaimIntent {
     ? [eqMatch[1].trim(), eqMatch[2].trim()]
     : null;
 
-  // Normalize curly apostrophes and trailing possessives ('s / ’s) before tokenizing
+  // Detect geographic / location assertion: "The Amazon River is located in Australia"
+  const locMatch = effectiveClaim.match(
+    /^(?:the\s+)?([A-Z][A-Za-z0-9'-]+(?:\s+[A-Z][A-Za-z0-9'-]+){0,3})\s+(?:is|are)\s+(?:located\s+in|situated\s+in|in)\s+(?:the\s+)?([A-Z][A-Za-z'-]+(?:\s+[A-Z][A-Za-z'-]+){0,2})\b/
+  );
+  const locationAssertion = locMatch
+    ? { subject: locMatch[1].trim(), assertedLocation: locMatch[2].trim() }
+    : null;
+
   const normalizedForTokens = effectiveClaim
     .replace(/[’‘]/g, "'")
     .replace(/'s\b/gi, "")
@@ -372,9 +497,25 @@ export function analyzeClaimForSearch(rawClaim: string): AnalyzedClaimIntent {
     return lower.length >= 2 && !STOP_WORDS.has(lower);
   });
 
+  const coreTopicTerms = Array.from(
+    new Set(
+      meaningful
+        .map((m) => m.toLowerCase())
+        .filter((t) => t.length >= 3 && !GENERIC_NON_TOPIC_TERMS.has(t))
+    )
+  );
+
+  // Build focused primary search query omitting normative/generic filler words that pollute search
+  const focusedTokens = meaningful.filter(
+    (t) => !GENERIC_NON_TOPIC_TERMS.has(t.toLowerCase())
+  );
   const primarySearchQuery =
-    meaningful.length >= 2
-      ? meaningful.slice(0, 12).join(" ")
+    locationAssertion
+      ? locationAssertion.subject
+      : focusedTokens.length >= 2
+      ? focusedTokens.slice(0, 8).join(" ")
+      : meaningful.length >= 2
+      ? meaningful.slice(0, 10).join(" ")
       : effectiveClaim.slice(0, 120);
 
   const subQueries: string[] = [];
@@ -382,13 +523,17 @@ export function analyzeClaimForSearch(rawClaim: string): AnalyzedClaimIntent {
     subQueries.push(comparisonPair[0]);
     subQueries.push(comparisonPair[1]);
     subQueries.push(`${comparisonPair[0]} vs ${comparisonPair[1]}`);
+  } else if (locationAssertion) {
+    subQueries.push(`${locationAssertion.subject} ${locationAssertion.assertedLocation}`);
   } else {
-    // Also create a shorter entity-focused fallback query if primary is long
+    if (focusedTokens.length >= 2 && focusedTokens.length < meaningful.length) {
+      subQueries.push(focusedTokens.slice(0, 4).join(" "));
+    }
     const properOrNumeric = meaningful.filter(
-      (t) => /^[A-Z0-9]/.test(t) || t.includes("-") || t.length >= 6
+      (t) => /^[A-Z0-9]/.test(t) || t.includes("-") || t.length >= 7
     );
     if (properOrNumeric.length >= 2 && properOrNumeric.length < meaningful.length) {
-      subQueries.push(properOrNumeric.slice(0, 6).join(" "));
+      subQueries.push(properOrNumeric.slice(0, 5).join(" "));
     } else if (properOrNumeric.length === 1 && meaningful.length >= 3) {
       subQueries.push(properOrNumeric[0]);
     }
@@ -396,7 +541,20 @@ export function analyzeClaimForSearch(rawClaim: string): AnalyzedClaimIntent {
 
   const lower = normalized.toLowerCase();
   const isTimeSensitive =
-    /\b(202[3-9]|203\d|today|yesterday|this\s+week|this\s+month|this\s+year|currently|now|latest|recent|recently|president|prime\s+minister|champion|winner|population|ceo)\b/i.test(
+    /\b(202[4-9]|203\d|today|yesterday|last\s+night|this\s+week|this\s+month|this\s+year|currently|right\s+now|latest|recent|recently|president|prime\s+minister|champion|winner|score|match|population|ceo)\b/i.test(
+      lower
+    );
+
+  const isBreakingOrLiveEventQuery =
+    (/\b(yesterday|today|last\s+night|this\s+morning|right\s+now|just\s+happened|latest\s+(?:match|game|score|winner|news|election|result))\b/i.test(
+      lower
+    ) &&
+      (/\?$/.test(normalized) ||
+        /\b(who\s+won|what\s+is\s+the\s+score|latest|yesterday|today|last\s+night)\b/i.test(lower))) ||
+    /^(?:who\s+won|what\s+happened)\b/i.test(lower);
+
+  const isPrivatePersonalClaim =
+    /\b(my\s+(?:neighbor|neighbour|friend|uncle|aunt|cousin|brother|sister|dad|mom|teacher|boss|colleague)|in\s+(?:his|her|their|my)\s+(?:garage|basement|bedroom|backyard|kitchen)|told\s+me\s+secretly|secretly\s+invented)\b/i.test(
       lower
     );
 
@@ -406,13 +564,21 @@ export function analyzeClaimForSearch(rawClaim: string): AnalyzedClaimIntent {
     );
 
   const isPureSubjectiveOpinion =
-    /\b(best|worst|favou?rite|greatest|most\s+delicious|tastiest|cutest|coolest)\b/i.test(lower) &&
-    !/\b(guinness|world\s+record|highest|tallest|largest|fastest|oldest|gdp|population|survey|study|measured|according\s+to)\b/i.test(
+    /\b(best|worst|favou?rite|greatest|most\s+delicious|tastiest|cutest|coolest|most\s+boring|overrated|underrated)\b/i.test(
+      lower
+    ) &&
+    !/\b(guinness|world\s+record|highest|tallest|largest|fastest|oldest|gdp|population|survey|study|measured|according\s+to|longest)\b/i.test(
+      lower
+    );
+
+  const hasExtremePrescription =
+    /\b(should\s+never\s+be\s+(?:consumed|eaten|drunk|used|taken)|never\s+be\s+consumed|always\s+causes|100%\s+causes|toxic\s+for\s+everyone|banned\s+immediately)\b/i.test(
       lower
     );
 
   const hasOpinionLanguage =
     isPureSubjectiveOpinion ||
+    hasExtremePrescription ||
     /\b(proves\s+nobody|nobody\s+wants|everyone\s+loves|terrible|amazing|weird|always|never|should|better\s+than)\b/i.test(
       lower
     );
@@ -428,12 +594,17 @@ export function analyzeClaimForSearch(rawClaim: string): AnalyzedClaimIntent {
   return {
     cleanedClaim: normalized,
     primarySearchQuery,
-    subQueries: Array.from(new Set(subQueries)),
+    subQueries: Array.from(new Set(subQueries.filter((q) => q && q !== primarySearchQuery))),
     keyTerms: Array.from(new Set(meaningful.map((m) => m.toLowerCase()))),
+    coreTopicTerms,
     comparisonPair,
+    locationAssertion,
     isTimeSensitive,
+    isBreakingOrLiveEventQuery,
+    isPrivatePersonalClaim,
     isAmbiguous,
     hasOpinionLanguage,
+    hasExtremePrescription,
     isPureSubjectiveOpinion,
     isRumorStyle,
     assertsEquivalence: /\b(same\s+(?:programming\s+)?language|are\s+the\s+same|identical\s+to|exact\s+same)\b/i.test(
@@ -455,9 +626,62 @@ function countTermOverlap(terms: string[], haystack: string): number {
   const lower = haystack.toLowerCase();
   let hits = 0;
   for (const t of terms) {
-    if (lower.includes(t)) hits += 1;
+    const stem =
+      t.length >= 5 && t.endsWith("ing")
+        ? t.slice(0, -3)
+        : t.length >= 4 && t.endsWith("s") && !t.endsWith("ss")
+        ? t.slice(0, -1)
+        : t;
+    const escaped = stem.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    if (new RegExp(`\\b${escaped}`, "i").test(lower)) {
+      hits += 1;
+    }
   }
   return hits;
+}
+
+/**
+ * Strictly checks whether a retrieved document is genuinely about the claim's topic
+ * so unrelated pages (e.g. "Hangover" for coffee, "Mr. Coffee" for coffee dehydration,
+ * "VeggieTales" for garage battery, "Man pulls truck" for pizza) are rejected.
+ */
+function isSourceTopicallyRelevant(
+  intent: AnalyzedClaimIntent,
+  title: string,
+  body: string
+): boolean {
+  const titleLower = title.toLowerCase();
+  // Reject "List of ..." catalog pages unless the claim explicitly mentions "list"
+  if (/^list\s+of\b/i.test(titleLower) && !/\blist\b/i.test(intent.cleanedClaim)) {
+    return false;
+  }
+
+  const coreTerms =
+    intent.coreTopicTerms.length > 0
+      ? intent.coreTopicTerms
+      : extractMatchTokens(intent.keyTerms);
+  if (coreTerms.length === 0) return false;
+
+  const titleHits = countTermOverlap(coreTerms, title);
+  const bodyHits = countTermOverlap(coreTerms, `${title} ${body.slice(0, 1200)}`);
+
+  if (intent.locationAssertion) {
+    const subjTokens = extractMatchTokens(
+      intent.locationAssertion.subject.toLowerCase().split(/\s+/)
+    );
+    const subjHits = countTermOverlap(subjTokens, `${title} ${body.slice(0, 300)}`);
+    if (subjTokens.length > 0 && subjHits === 0) return false;
+  }
+
+  if (coreTerms.length === 1) {
+    return titleHits >= 1 || bodyHits >= 1;
+  }
+  if (coreTerms.length === 2) {
+    // Require BOTH core terms to appear in the title+intro so brand/unrelated pages
+    // matching only 1 of the 2 terms (e.g. "Mr. Coffee" without "dehydration") are rejected.
+    return bodyHits >= 2;
+  }
+  return (titleHits >= 1 && bodyHits >= 2) || bodyHits >= Math.min(3, Math.ceil(coreTerms.length * 0.5));
 }
 
 async function verifyUrlReachable(
@@ -1072,17 +1296,22 @@ async function queryWikipediaSources(
     }
 
     const sources: TruthCheckSource[] = [];
-    const matchTerms = extractMatchTokens(intent.keyTerms);
+    const matchTerms =
+      intent.coreTopicTerms.length > 0
+        ? intent.coreTopicTerms
+        : extractMatchTokens(intent.keyTerms);
 
     for (const sum of summaries) {
-      const overlap = countTermOverlap(matchTerms, `${sum.title} ${sum.extract}`);
-      if (matchTerms.length >= 2 && overlap === 0) continue;
+      if (!isSourceTopicallyRelevant(intent, sum.title, sum.extract)) {
+        continue;
+      }
 
       const safeUrl = isSafeExternalHttpUrl(sum.url);
       if (!safeUrl) continue;
 
       const id = crypto.randomUUID();
-      evalTextById.set(id, `${sum.title} ${sum.extract}`);
+      const cleanExtract = stripHtmlTags(sum.extract);
+      evalTextById.set(id, `${sum.title} ${cleanExtract}`);
 
       sources.push({
         id,
@@ -1092,22 +1321,25 @@ async function queryWikipediaSources(
         url: safeUrl,
         credibilityTier: 3,
         credibilityLabel: CREDIBILITY_LABELS[3],
-        evidenceSummary: pickRelevantExcerpt(sum.extract, matchTerms, 420),
+        evidenceSummary: pickRelevantExcerpt(cleanExtract, matchTerms, 420),
         stance: "context",
         originProvider: "wikipedia",
         verifiedReachable: true,
       });
     }
 
-    // Fetch authoritative institutional external links from the top matching article
+    // Fetch authoritative institutional external links ONLY from a strongly matching article
     if (sources.length > 0) {
       const topWikiTitle = sources[0].title;
-      const institutional = await fetchWikipediaHighCredCitations(
-        topWikiTitle,
-        fetchFn,
-        verifyLinksLive
-      );
-      sources.push(...institutional);
+      const topTitleHits = countTermOverlap(matchTerms, topWikiTitle);
+      if (topTitleHits >= 1) {
+        const institutional = await fetchWikipediaHighCredCitations(
+          topWikiTitle,
+          fetchFn,
+          verifyLinksLive
+        );
+        sources.push(...institutional);
+      }
     }
 
     return {
@@ -1302,13 +1534,11 @@ async function queryWikinewsSources(
       };
     };
 
-    const matchTerms = extractMatchTokens(intent.keyTerms);
     const sources: TruthCheckSource[] = [];
     for (const hit of data.query?.search ?? []) {
       if (!hit.title) continue;
       const cleanSnippet = stripHtmlTags(hit.snippet || "");
-      const overlap = countTermOverlap(matchTerms, `${hit.title} ${cleanSnippet}`);
-      if (matchTerms.length >= 2 && overlap < 2) continue;
+      if (!isSourceTopicallyRelevant(intent, hit.title, cleanSnippet)) continue;
 
       const url = `https://en.wikinews.org/wiki/${encodeURIComponent(hit.title.replace(/\s+/g, "_"))}`;
       const safeUrl = isSafeExternalHttpUrl(url);
@@ -1419,10 +1649,53 @@ function evaluateEvidenceStance(
     return "contradicts";
   }
 
-  // Debunking / myth / hoax / pseudoscience detection on matching encyclopedic records
+  // Geographic / entity location mismatch check ("Amazon River is located in Australia")
+  if (intent.locationAssertion && source.originProvider === "wikipedia") {
+    const subjLower = intent.locationAssertion.subject.toLowerCase();
+    const locLower = intent.locationAssertion.assertedLocation.toLowerCase();
+    const titleLower = source.title.toLowerCase();
+    const subjMatchesArticle =
+      titleLower.includes(subjLower) ||
+      subjLower.split(/\s+/).filter((w) => w.length >= 4).every((w) => titleLower.includes(w));
+
+    if (subjMatchesArticle) {
+      const escapedLoc = locLower.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const mentionsAssertedLocation = new RegExp(`\\b${escapedLoc}\\b`, "i").test(text);
+      if (mentionsAssertedLocation) {
+        return intent.assertsNegation ? "contradicts" : "supports";
+      }
+      // If the authoritative subject article clearly situates it in another region/continent/country
+      if (
+        /\b(south\s+america|north\s+america|europe|asia|africa|antarctica|oceania|located\s+in|capital\s+of|country\s+in|river\s+in|city\s+in|mountain\s+in|state\s+in)\b/i.test(
+          text
+        )
+      ) {
+        return intent.assertsNegation ? "supports" : "contradicts";
+      }
+    }
+  }
+
+  // Health/science extreme prescription & nuance check (e.g., "Drinking coffee causes dehydration and should never be consumed.")
+  if (intent.hasExtremePrescription && source.originProvider === "wikipedia") {
+    const hasNuanceOrBenefit =
+      /\b(mild\s+diuretic|moderate\s+(?:consumption|intake|amounts?)|does\s+not\s+(?:cause|lead\s+to)\s+dehydration|generally\s+safe|health\s+benefits|safe\s+for\s+most|beneficial|lower\s+risk)\b/i.test(
+        text
+      );
+    if (hasNuanceOrBenefit) {
+      return "mixed";
+    }
+  }
+
+  // Debunking / myth / hoax / pseudoscience / physics impossibility detection
   const minOverlapForTopic = Math.max(2, Math.ceil(matchTerms.length * 0.45));
-  if (overlap >= minOverlapForTopic && DEBUNKING_SIGNAL_REGEX.test(text)) {
-    const claimCallsItMyth = /\b(myth|hoax|false|debunked|pseudoscience|not\s+true|untrue|misconception)\b/.test(
+  if (
+    (overlap >= minOverlapForTopic ||
+      (intent.coreTopicTerms.length > 0 &&
+        countTermOverlap(intent.coreTopicTerms, `${source.title} ${text}`) >=
+          Math.min(2, intent.coreTopicTerms.length))) &&
+    DEBUNKING_SIGNAL_REGEX.test(text)
+  ) {
+    const claimCallsItMyth = /\b(myth|hoax|false|debunked|pseudoscience|not\s+true|untrue|misconception|impossible)\b/.test(
       claimLower
     );
     return claimCallsItMyth ? "supports" : "contradicts";
@@ -1437,7 +1710,7 @@ function evaluateEvidenceStance(
     return "context";
   }
 
-  // Directional astronomy guard: never let "Sun orbits Earth" match heliocentric text as supports
+  // Directional astronomy guard
   if (/\b(revolve|orbit)\b/i.test(claimLower) && /\bsun\b/.test(claimLower) && /\bearth\b/.test(claimLower)) {
     const claimsSunOrbitsEarth = /\bsun\b[^.?!]{0,25}\b(orbit|orbits|revolve|revolves)\b[^.?!]{0,20}\bearth\b/.test(
       claimLower
@@ -1451,9 +1724,7 @@ function evaluateEvidenceStance(
     return "context";
   }
 
-  // Numeric mismatch check: if the user asserts a specific number (year, count, temperature, percent)
-  // that is completely absent from the matching authoritative article while the article discusses the topic,
-  // never falsely mark it as "supports" (and contradict if the article states a clearly different year/value).
+  // Numeric mismatch check
   const claimNumbers = Array.from(claimLower.matchAll(/\b(\d{2,4}(?:\.\d+)?)\b/g)).map((m) => m[1]);
   if (claimNumbers.length > 0 && overlap >= minOverlapForTopic) {
     const missingNumbers = claimNumbers.filter((n) => !new RegExp(`\\b${n.replace(".", "\\.")}\\b`).test(text));
@@ -1466,10 +1737,8 @@ function evaluateEvidenceStance(
     }
   }
 
-  // Negation guard: if claim explicitly asserts a negation ("never", "did not", "fake", "hoax")
-  // and the matching encyclopedia intro describes the event/fact affirmatively without debunking,
-  // treat as contradiction rather than falsely supporting the negation!
-  if (intent.assertsNegation) {
+  // Negation guard
+  if (intent.assertsNegation && !intent.hasExtremePrescription) {
     const highTopicOverlap = overlap >= Math.max(2, Math.ceil(matchTerms.length * 0.6));
     if (highTopicOverlap && source.originProvider === "wikipedia" && !DEBUNKING_SIGNAL_REGEX.test(text)) {
       return "contradicts";
@@ -1477,8 +1746,7 @@ function evaluateEvidenceStance(
     return "context";
   }
 
-  // Strict corroboration threshold: require high term alignment on encyclopedic summaries
-  // so incidental keyword overlap NEVER hallucinates TRUE.
+  // Strict corroboration threshold
   const strictRequiredHits = Math.max(3, Math.ceil(matchTerms.length * 0.72));
   if (source.originProvider === "wikipedia" && overlap >= strictRequiredHits) {
     if (
@@ -1495,11 +1763,11 @@ function evaluateEvidenceStance(
     ) {
       return "supports";
     }
-    // Only support if the claim isn't rumor-styled or speculative and doesn't contain unverified superlatives
     if (
       !intent.isRumorStyle &&
       !intent.isAmbiguous &&
       !intent.isPureSubjectiveOpinion &&
+      !intent.isPrivatePersonalClaim &&
       matchTerms.length >= 3
     ) {
       return "supports";
@@ -1528,8 +1796,6 @@ function deduplicateAndRankSources(
     }
   }
 
-  // Prioritize sources with direct stance evidence (supports/contradicts/mixed) and strong institutional tier,
-  // while capping per-provider entries so title-only Crossref items never crowd out encyclopedic summaries.
   const stancePriority = (st: TruthCheckSource["stance"]) =>
     st === "supports" || st === "contradicts" ? 0 : st === "mixed" ? 1 : 2;
 
@@ -1569,12 +1835,81 @@ function deduplicateAndRankSources(
     }
   }
 
-  // Re-sort final displayed sources strictly by Credibility Tier (1 -> 6)
   selected.sort((a, b) => a.credibilityTier - b.credibilityTier);
 
   return {
     ranked: selected,
     independentCount: seenDomains.size,
+  };
+}
+
+function buildConfidence(
+  verdict: TruthCheckVerdict,
+  independentCount: number,
+  sourceCount: number,
+  basis: "dataset" | "live" | "none"
+): TruthCheckConfidence {
+  const disclaimer =
+    "Heuristic estimate reflecting evidence alignment across retrieved sources — not a calibrated statistical probability.";
+  if (
+    verdict === "UNVERIFIABLE" ||
+    verdict === "INSUFFICIENT INFORMATION" ||
+    verdict === "UNVERIFIED" ||
+    sourceCount === 0
+  ) {
+    return { level: "Low", score: 25, disclaimer };
+  }
+  if (basis === "dataset" && independentCount >= 2) {
+    return { level: "High", score: 92, disclaimer };
+  }
+  if (independentCount >= 2 && (verdict === "TRUE" || verdict === "FALSE" || verdict === "OUTDATED")) {
+    return { level: "High", score: 85, disclaimer };
+  }
+  if (verdict === "PARTLY TRUE" || verdict === "MISLEADING" || verdict === "MOSTLY TRUE") {
+    return { level: "Moderate", score: independentCount >= 2 ? 72 : 60, disclaimer };
+  }
+  return { level: "Moderate", score: 65, disclaimer };
+}
+
+function buildKnowledgeLimitations(
+  intent: AnalyzedClaimIntent,
+  verdict: TruthCheckVerdict,
+  sourceCount: number,
+  searchServiceUnavailable: boolean
+): TruthCheckKnowledgeLimitations {
+  if (searchServiceUnavailable) {
+    return {
+      category: "insufficient_evidence",
+      explanation:
+        "External verification services were unreachable or rate-limited during this check; TruthCheck refused to guess from memory.",
+    };
+  }
+  if (intent.isBreakingOrLiveEventQuery || (intent.isTimeSensitive && (verdict === "INSUFFICIENT INFORMATION" || verdict === "UNVERIFIABLE"))) {
+    return {
+      category: "requires_current_information",
+      explanation:
+        "This claim depends on recent, live, or breaking information that requires up-to-the-minute official news or live event feeds beyond static reference archives.",
+    };
+  }
+  if (
+    verdict === "UNVERIFIABLE" ||
+    verdict === "INSUFFICIENT INFORMATION" ||
+    verdict === "UNVERIFIED" ||
+    sourceCount === 0
+  ) {
+    return {
+      category: "insufficient_evidence",
+      explanation:
+        intent.isPureSubjectiveOpinion
+          ? "Subjective preferences and value judgments cannot be objectively proven true or false using factual records."
+          : "Available authoritative archives did not contain verifiable primary evidence confirming or refuting this specific claim.",
+    };
+  }
+  return {
+    category: "verifiable_with_evidence",
+    explanation: intent.isTimeSensitive
+      ? "Verifiable using available evidence, though time-sensitive facts can change — review publication dates on the linked sources."
+      : "Verifiable with available reference, institutional, or scientific evidence cited below.",
   };
 }
 
@@ -1601,23 +1936,25 @@ function synthesizeVerdictAndExplanation(
 
   if (allUnavailable) {
     return {
-      verdict: "UNVERIFIED",
-      verdictSummary: "Search services could not be reached right now, so this claim remains Unverified.",
-      claimCategory: "Search Unavailable — Unverified",
-      whatSourcesSay: "No live web or reference sources could be retrieved because search services are currently unavailable or rate-limited.",
-      analysisConclusion: "TruthCheck refuses to guess or rely on unverified memory when search services are offline. Please retry once connectivity or quotas recover.",
+      verdict: "INSUFFICIENT INFORMATION",
+      verdictSummary:
+        "Search services could not be reached right now, so there is insufficient information to verify this claim.",
+      claimCategory: "Search Unavailable",
+      whatSourcesSay:
+        "No live web or reference sources could be retrieved because search services are currently unavailable or rate-limited.",
+      analysisConclusion:
+        "TruthCheck refuses to guess or rely on unverified memory when search services are offline. Please retry once connectivity or quotas recover.",
       conflictingSourcesNote: null,
       missingEvidence: [
         "Live evidence from official institutions, peer-reviewed research, or verified news.",
       ],
-      uncertainty: "All configured external search providers were unreachable or rate-limited during this check.",
+      uncertainty:
+        "All configured external search providers were unreachable or rate-limited during this check.",
       searchServiceUnavailable: true,
     };
   }
 
-  // Stances already evaluated across full intro text in deduplicateAndRankSources
   const tagged = sources;
-
   const supports = tagged.filter((s) => s.stance === "supports");
   const contradicts = tagged.filter((s) => s.stance === "contradicts");
   const mixed = tagged.filter((s) => s.stance === "mixed");
@@ -1632,11 +1969,53 @@ function synthesizeVerdictAndExplanation(
     topQuotes ||
     "No trustworthy retrieved source directly confirmed or contradicted the core assertion in this claim.";
 
-  // Ambiguous claims should never be forced into TRUE/FALSE
+  // Pure subjective opinion / value judgment -> UNVERIFIABLE
+  if (intent.isPureSubjectiveOpinion && contradicts.length === 0) {
+    return {
+      verdict: "UNVERIFIABLE",
+      verdictSummary:
+        "This statement is a personal opinion or value judgment rather than an objectively verifiable fact.",
+      claimCategory: "Opinion / Value Judgment",
+      whatSourcesSay:
+        "Objective reference archives cannot verify subjective tastes or superlative value judgments.",
+      analysisConclusion:
+        "Preference statements (like calling something the 'best' or 'favourite') depend on personal taste and cannot be proved true or false by encyclopedia, scientific, or news sources.",
+      conflictingSourcesNote: null,
+      missingEvidence: [
+        "Objective, measurable criteria (such as a named survey, award, or statistic) if a factual claim was intended.",
+      ],
+      uncertainty: "Subjective opinions vary from person to person and are not fact-checkable.",
+      searchServiceUnavailable: false,
+    };
+  }
+
+  // Breaking / live current-events questions without matching live news -> INSUFFICIENT INFORMATION
+  if (intent.isBreakingOrLiveEventQuery && supports.length === 0 && contradicts.length === 0) {
+    return {
+      verdict: "INSUFFICIENT INFORMATION",
+      verdictSummary:
+        "This asks about a recent or live event that requires real-time news or official live results.",
+      claimCategory: "Requires Current / Live Information",
+      whatSourcesSay:
+        "Static encyclopedic records and public archives do not contain verified real-time results for this recent event.",
+      analysisConclusion:
+        "TruthCheck does not guess breaking outcomes or recent match/news results. Check an official organiser site or established live news outlet for verified real-time coverage.",
+      conflictingSourcesNote: null,
+      missingEvidence: [
+        "Verified real-time news report or official organiser announcement with exact date and event.",
+      ],
+      uncertainty:
+        "Current and breaking events change faster than encyclopedic and academic archives update.",
+      searchServiceUnavailable: false,
+    };
+  }
+
+  // Ambiguous claims
   if (intent.isAmbiguous) {
     return {
-      verdict: "UNVERIFIED",
-      verdictSummary: "This statement is too vague or missing key details (who, where, or when) to verify.",
+      verdict: "UNVERIFIABLE",
+      verdictSummary:
+        "This statement is too vague or missing key details (who, where, or when) to verify.",
       claimCategory: "Ambiguous Claim",
       whatSourcesSay,
       analysisConclusion:
@@ -1647,6 +2026,45 @@ function synthesizeVerdictAndExplanation(
         "Primary source document or named institution supporting the assertion.",
       ],
       uncertainty: "Ambiguous wording prevents matching the claim to concrete evidence.",
+      searchServiceUnavailable: false,
+    };
+  }
+
+  // Private/personal unverified claim combined with scientifically disproven concept (e.g., perpetual motion in garage)
+  if (intent.isPrivatePersonalClaim && contradicts.length > 0) {
+    return {
+      verdict: "FALSE",
+      verdictSummary:
+        "The private personal anecdote cannot be verified, and its central scientific premise is contradicted by established evidence.",
+      claimCategory: "Unverified Private Claim + Contradicted Premise",
+      whatSourcesSay,
+      analysisConclusion: `No public record verifies a private personal claim, and authoritative references (${contradicts[0].publisher}) contradict the underlying physical or factual premise.`,
+      conflictingSourcesNote: null,
+      missingEvidence: [
+        "Independent peer-reviewed demonstration or verifiable public documentation.",
+      ],
+      uncertainty:
+        "Private anecdotes cannot be independently inspected, while the scientific premise conflicts with established laws.",
+      searchServiceUnavailable: false,
+    };
+  }
+
+  if (intent.isPrivatePersonalClaim && supports.length === 0 && contradicts.length === 0) {
+    return {
+      verdict: "INSUFFICIENT INFORMATION",
+      verdictSummary:
+        "This describes a private personal event with no publicly verifiable record.",
+      claimCategory: "Private / Unverifiable Anecdote",
+      whatSourcesSay:
+        "No public institutional, scientific, or news archive documents this private claim.",
+      analysisConclusion:
+        "Personal stories involving unnamed private individuals or private settings cannot be verified through public evidence.",
+      conflictingSourcesNote: null,
+      missingEvidence: [
+        "Publicly verifiable record, named official source, or independent documentation.",
+      ],
+      uncertainty:
+        "TruthCheck only evaluates claims against verifiable public evidence and never guesses on private anecdotes.",
       searchServiceUnavailable: false,
     };
   }
@@ -1692,25 +2110,27 @@ function synthesizeVerdictAndExplanation(
     };
   }
 
-  // Pure subjective opinion / value judgment ("best dessert in the world") -> Unverified opinion
-  if (intent.isPureSubjectiveOpinion && contradicts.length === 0) {
+  // Misleading exaggerations / extreme prescriptions backed by nuanced scientific sources
+  if (intent.hasExtremePrescription && (mixed.length > 0 || tagged.length > 0)) {
     return {
-      verdict: "UNVERIFIED",
-      verdictSummary: "This statement is a personal opinion or value judgment rather than an objectively verifiable fact.",
-      claimCategory: "Opinion / Value Judgment",
+      verdict: "MISLEADING",
+      verdictSummary:
+        "This claim exaggerates a partial or mild effect into an absolute rule that lacks important scientific context.",
+      claimCategory: "Misleading Exaggeration / Missing Context",
       whatSourcesSay,
       analysisConclusion:
-        "Preference statements (like calling something the 'best' or 'favorite') depend on personal taste and cannot be proved true or false by encyclopedia or news sources.",
+        "Retrieved reference sources describe nuanced, dose-dependent effects rather than the absolute prohibition or extreme outcome stated in the claim.",
       conflictingSourcesNote: null,
       missingEvidence: [
-        "Objective, measurable criteria (such as an official poll, sales ranking, or scientific metric) if a factual claim was intended.",
+        "Nuanced dosage, moderation, and individual health context from medical or peer-reviewed sources.",
       ],
-      uncertainty: "Subjective opinions vary from person to person.",
+      uncertainty:
+        "Absolute health or science generalizations rarely reflect consensus evidence.",
       searchServiceUnavailable: false,
     };
   }
 
-  // Mixed fact + opinion / misleading context (e.g. bike lanes example)
+  // Mixed fact + opinion / misleading context
   if (intent.hasOpinionLanguage && supports.length > 0) {
     return {
       verdict: "MISLEADING",
@@ -1718,7 +2138,7 @@ function synthesizeVerdictAndExplanation(
       claimCategory: "Misleading Context / Fact + Opinion",
       whatSourcesSay,
       analysisConclusion:
-        "Even when a background detail exists, jumping to a sweeping conclusion (such as 'nobody' or 'proves') goes beyond what the retrieved evidence shows.",
+        "Even when a background detail exists, jumping to a sweeping conclusion (such as 'nobody', 'never', or 'proves') goes beyond what the retrieved evidence shows.",
       conflictingSourcesNote: null,
       missingEvidence: [
         "Direct statistical or primary evidence proving the sweeping conclusion.",
@@ -1731,11 +2151,11 @@ function synthesizeVerdictAndExplanation(
   if (mixed.length > 0 && contradicts.length === 0 && supports.length === 0) {
     return {
       verdict: "PARTLY TRUE",
-      verdictSummary: "Fact-check records indicate parts of this claim hold, while key details need context.",
+      verdictSummary: "Reference records indicate parts of this claim hold, while key details need context.",
       claimCategory: "Partially Supported Claim",
       whatSourcesSay,
       analysisConclusion:
-        "Independent reviewers flagged this claim as partially accurate or missing essential context.",
+        "Retrieved references show important caveats or partial accuracy rather than an unqualified yes or no.",
       conflictingSourcesNote: null,
       missingEvidence: ["Additional context clarifying scope, timeframe, or exceptions."],
       uncertainty: "Some details are supported, while others remain incomplete or inaccurate.",
@@ -1776,7 +2196,8 @@ function synthesizeVerdictAndExplanation(
 
     return {
       verdict: "MOSTLY TRUE",
-      verdictSummary: "A credible reference supports the central claim, though a second independent source should be checked.",
+      verdictSummary:
+        "A credible reference supports the central claim, though a second independent source should be checked.",
       claimCategory: "Mostly Supported (Single Reference Family)",
       whatSourcesSay,
       analysisConclusion: `The retrieved reference (${supports[0].publisher}) supports the core statement, though fewer than two independent domains were retrieved.`,
@@ -1788,70 +2209,99 @@ function synthesizeVerdictAndExplanation(
   }
 
   return {
-    verdict: "UNVERIFIED",
+    verdict: "INSUFFICIENT INFORMATION",
     verdictSummary: "Not enough reliable evidence was found to confirm or refute this claim.",
-    claimCategory: intent.isRumorStyle ? "Unverified Rumor" : "Unverified Claim",
+    claimCategory: intent.isRumorStyle ? "Unverified Rumor" : "Insufficient Evidence",
     whatSourcesSay,
     analysisConclusion:
       sources.length === 0
-        ? "Search queries across official fact-checkers, encyclopedic records, academic indexes, and news archives returned no reliable match for this specific claim."
-        : "Retrieved pages mention related words, but do not contain clear evidence proving or disproving this specific claim.",
+        ? "Search queries across fact-checkers, encyclopedic records, academic indexes, and news archives returned no reliable direct match for this specific claim."
+        : "Retrieved pages touch on related terms, but do not contain direct evidence proving or disproving this specific claim.",
     conflictingSourcesNote: null,
     missingEvidence: [
       "Primary institution announcement, official record, or dated news report addressing this exact claim.",
       "Corroboration from at least two independent reputable sources.",
     ],
-    uncertainty: "Insufficient direct evidence; KindBean marks unsupported claims Unverified instead of guessing.",
+    uncertainty:
+      "Insufficient direct evidence; TruthCheck marks unsupported claims as Insufficient Information instead of guessing.",
     searchServiceUnavailable: false,
   };
 }
 
-export async function runTruthCheckPipeline(
-  rawClaim: string,
-  deps: TruthCheckDeps = {}
-): Promise<TruthCheckAnalysisResponse> {
-  const cleaned = rawClaim.trim();
-  const intent = analyzeClaimForSearch(cleaned);
-  const fetchFn = deps.fetchFn ?? fetch;
+async function evaluateSingleAssertion(
+  assertionText: string,
+  deps: TruthCheckDeps,
+  factCheckKey: string | null,
+  cseKey: string | null,
+  cseCx: string | null,
+  verifyLinksLive: boolean,
+  fetchFn: typeof fetch
+): Promise<{
+  intent: AnalyzedClaimIntent;
+  verdict: TruthCheckVerdict;
+  verdictSummary: string;
+  claimCategory: string;
+  whatSourcesSay: string;
+  analysisConclusion: string;
+  conflictingSourcesNote: string | null;
+  missingEvidence: string[];
+  uncertainty: string;
+  sources: TruthCheckSource[];
+  independentCount: number;
+  providerStatuses: SearchProviderStatus[];
+  searchServiceUnavailable: boolean;
+  evidenceBasis: TruthCheckClaimBreakdownItem["evidenceBasis"];
+}> {
+  const intent = analyzeClaimForSearch(assertionText);
 
-  const cfg = getTruthCheckProviderConfig();
-  const factCheckKey =
-    deps.factCheckApiKey !== undefined
-      ? deps.factCheckApiKey
-      : process.env.GOOGLE_FACT_CHECK_API_KEY?.trim() || null;
-  const cseKey =
-    deps.customSearchApiKey !== undefined
-      ? deps.customSearchApiKey
-      : process.env.GOOGLE_CSE_API_KEY?.trim() || null;
-  const cseCx =
-    deps.customSearchCx !== undefined
-      ? deps.customSearchCx
-      : process.env.GOOGLE_CSE_CX?.trim() || null;
-  const verifyLinksLive = deps.verifyLinksLive ?? true;
-
-  const cacheKey = crypto
-    .createHash("sha256")
-    .update(cleaned.toLowerCase())
-    .digest("hex");
-
-  const nowMs = Date.now();
-  if (!deps.bypassCache) {
-    const cached = truthCheckCache.get(cacheKey);
-    if (cached && cached.expiresAtMs > nowMs) {
-      return {
-        ...cached.payload,
-        cacheHit: true,
-      };
-    }
+  // Pure subjective opinion -> UNVERIFIABLE immediately without polluting with unrelated search hits
+  if (intent.isPureSubjectiveOpinion) {
+    const providerStatuses: SearchProviderStatus[] = [
+      {
+        id: "claim_classifier",
+        name: "TruthCheck Claim Analysis",
+        status: "ok",
+        detail: "Identified as subjective opinion / value judgment rather than an objective factual assertion.",
+        resultsCount: 0,
+      },
+    ];
+    const analysis = synthesizeVerdictAndExplanation(intent, [], 0, providerStatuses);
+    return {
+      intent,
+      ...analysis,
+      sources: [],
+      independentCount: 0,
+      providerStatuses,
+      evidenceBasis: "opinion_or_ambiguous",
+    };
   }
 
-  // Fast-path authoritative Verified Reference Dataset check (zero hallucination, <5ms response!)
-  if (!intent.isPureSubjectiveOpinion && !intent.isAmbiguous) {
-    const datasetMatch = matchVerifiedFactDataset(cleaned);
+  // Real-time breaking event queries ("Who won the latest cricket world cup match yesterday?")
+  if (intent.isBreakingOrLiveEventQuery) {
+    const providerStatuses: SearchProviderStatus[] = [
+      {
+        id: "realtime_guard",
+        name: "TruthCheck Recency & Live-Events Check",
+        status: "ok",
+        detail: "Flagged as requiring real-time/live news feeds beyond static reference archives.",
+        resultsCount: 0,
+      },
+    ];
+    const analysis = synthesizeVerdictAndExplanation(intent, [], 0, providerStatuses);
+    return {
+      intent,
+      ...analysis,
+      sources: [],
+      independentCount: 0,
+      providerStatuses,
+      evidenceBasis: "insufficient_evidence",
+    };
+  }
+
+  // Authoritative Verified Reference Dataset check for single assertions
+  if (!intent.isAmbiguous && !intent.isPrivatePersonalClaim) {
+    const datasetMatch = matchVerifiedFactDataset(assertionText);
     if (datasetMatch) {
-      const ttlMs = 60 * 60_000;
-      const checkedAt = new Date(nowMs).toISOString();
-      const expiresAt = new Date(nowMs + ttlMs).toISOString();
       const datasetDomains = new Set(
         datasetMatch.sources.map((s) => {
           try {
@@ -1861,19 +2311,18 @@ export async function runTruthCheckPipeline(
           }
         })
       );
-      const datasetPayload: TruthCheckAnalysisResponse = {
-        claim: cleaned,
+      return {
+        intent,
         verdict: datasetMatch.verdict,
         verdictSummary: datasetMatch.verdictSummary,
         claimCategory: datasetMatch.claimCategory,
-        searchQueryUsed: intent.primarySearchQuery,
         whatSourcesSay: datasetMatch.whatSourcesSay,
         analysisConclusion: datasetMatch.analysisConclusion,
         conflictingSourcesNote: null,
         missingEvidence: datasetMatch.missingEvidence,
         uncertainty: datasetMatch.uncertainty,
         sources: datasetMatch.sources,
-        independentSourceCount: datasetDomains.size,
+        independentCount: datasetDomains.size,
         providerStatuses: [
           {
             id: "verified_dataset",
@@ -1883,30 +2332,13 @@ export async function runTruthCheckPipeline(
             resultsCount: datasetMatch.sources.length,
           },
         ],
-        checkedAt,
-        cacheHit: false,
-        expiresAt,
-        isTimeSensitive: false,
         searchServiceUnavailable: false,
+        evidenceBasis: "verified_dataset",
       };
-
-      if (!deps.bypassCache) {
-        if (truthCheckCache.size >= MAX_CACHE_ENTRIES) {
-          const oldestKey = truthCheckCache.keys().next().value;
-          if (oldestKey) truthCheckCache.delete(oldestKey);
-        }
-        truthCheckCache.set(cacheKey, { expiresAtMs: nowMs + ttlMs, payload: datasetPayload });
-      }
-
-      writeSystemLog(
-        "info",
-        "truthcheck",
-        `Checked claim via verified dataset (${datasetMatch.verdict}, ${datasetMatch.sources.length} sources)`
-      );
-      return datasetPayload;
     }
   }
 
+  const cfg = getTruthCheckProviderConfig();
   const [factCheckRes, cseRes, wikiRes, crossrefRes, wikinewsRes] = await Promise.all([
     queryGoogleFactCheckTools(intent.primarySearchQuery, factCheckKey, fetchFn, verifyLinksLive),
     queryGoogleCustomSearch(intent.primarySearchQuery, cseKey, cseCx, fetchFn),
@@ -1945,43 +2377,314 @@ export async function runTruthCheckPipeline(
     providerStatuses
   );
 
-  const ttlMs = intent.isTimeSensitive ? 5 * 60_000 : 30 * 60_000;
-  const checkedAt = new Date(nowMs).toISOString();
-  const expiresAt = new Date(nowMs + ttlMs).toISOString();
+  // If private/anecdotal claim returned no relevant contradicting evidence, don't attach random context links
+  const finalSources =
+    (analysis.verdict === "INSUFFICIENT INFORMATION" || analysis.verdict === "UNVERIFIABLE") &&
+    intent.isPrivatePersonalClaim
+      ? []
+      : ranked;
 
-  const payload: TruthCheckAnalysisResponse = {
-    claim: cleaned,
-    verdict: analysis.verdict,
-    verdictSummary: analysis.verdictSummary,
-    claimCategory: analysis.claimCategory,
-    searchQueryUsed: intent.primarySearchQuery,
-    whatSourcesSay: analysis.whatSourcesSay,
-    analysisConclusion: analysis.analysisConclusion,
-    conflictingSourcesNote: analysis.conflictingSourcesNote,
-    missingEvidence: analysis.missingEvidence,
-    uncertainty: analysis.uncertainty,
-    sources: ranked,
-    independentSourceCount: independentCount,
+  return {
+    intent,
+    ...analysis,
+    sources: finalSources,
+    independentCount: finalSources.length === 0 ? 0 : independentCount,
     providerStatuses,
-    checkedAt,
-    cacheHit: false,
-    expiresAt,
-    isTimeSensitive: intent.isTimeSensitive,
-    searchServiceUnavailable: analysis.searchServiceUnavailable,
+    evidenceBasis:
+      analysis.verdict === "UNVERIFIABLE"
+        ? "opinion_or_ambiguous"
+        : analysis.verdict === "INSUFFICIENT INFORMATION"
+        ? "insufficient_evidence"
+        : "live_search",
   };
+}
 
-  if (!analysis.searchServiceUnavailable && !deps.bypassCache) {
+export async function runTruthCheckPipeline(
+  rawClaim: string,
+  deps: TruthCheckDeps = {}
+): Promise<TruthCheckAnalysisResponse> {
+  const cleaned = rawClaim.trim();
+  const wholeIntent = analyzeClaimForSearch(cleaned);
+  const fetchFn = deps.fetchFn ?? fetch;
+
+  const factCheckKey =
+    deps.factCheckApiKey !== undefined
+      ? deps.factCheckApiKey
+      : process.env.GOOGLE_FACT_CHECK_API_KEY?.trim() || null;
+  const cseKey =
+    deps.customSearchApiKey !== undefined
+      ? deps.customSearchApiKey
+      : process.env.GOOGLE_CSE_API_KEY?.trim() || null;
+  const cseCx =
+    deps.customSearchCx !== undefined
+      ? deps.customSearchCx
+      : process.env.GOOGLE_CSE_CX?.trim() || null;
+  const verifyLinksLive = deps.verifyLinksLive ?? true;
+
+  const cacheKey = crypto
+    .createHash("sha256")
+    .update(cleaned.toLowerCase())
+    .digest("hex");
+
+  const nowMs = Date.now();
+  if (!deps.bypassCache) {
+    const cached = truthCheckCache.get(cacheKey);
+    if (cached && cached.expiresAtMs > nowMs) {
+      return {
+        ...cached.payload,
+        cacheHit: true,
+      };
+    }
+  }
+
+  // Extract individual factual assertions FIRST so multi-claim statements are never
+  // short-circuited by a single matching clause in the dataset!
+  const assertions = extractFactualAssertions(cleaned);
+
+  let payload: TruthCheckAnalysisResponse;
+
+  if (assertions.length <= 1) {
+    const single = await evaluateSingleAssertion(
+      assertions[0] || cleaned,
+      deps,
+      factCheckKey,
+      cseKey,
+      cseCx,
+      verifyLinksLive,
+      fetchFn
+    );
+
+    const ttlMs = single.intent.isTimeSensitive
+      ? 5 * 60_000
+      : single.evidenceBasis === "verified_dataset"
+      ? 60 * 60_000
+      : 30 * 60_000;
+    const checkedAt = new Date(nowMs).toISOString();
+    const expiresAt = new Date(nowMs + ttlMs).toISOString();
+
+    const claimBreakdown: TruthCheckClaimBreakdownItem[] = [
+      {
+        assertion: assertions[0] || cleaned,
+        verdict: single.verdict,
+        note: single.verdictSummary,
+        evidenceBasis: single.evidenceBasis,
+      },
+    ];
+
+    payload = {
+      claim: cleaned,
+      verdict: single.verdict,
+      verdictSummary: single.verdictSummary,
+      claimCategory: single.claimCategory,
+      searchQueryUsed: single.intent.primarySearchQuery,
+      claimBreakdown,
+      whatSourcesSay: single.whatSourcesSay,
+      analysisConclusion: single.analysisConclusion,
+      conflictingSourcesNote: single.conflictingSourcesNote,
+      missingEvidence: single.missingEvidence,
+      uncertainty: single.uncertainty,
+      confidence: buildConfidence(
+        single.verdict,
+        single.independentCount,
+        single.sources.length,
+        single.evidenceBasis === "verified_dataset"
+          ? "dataset"
+          : single.sources.length > 0
+          ? "live"
+          : "none"
+      ),
+      knowledgeLimitations: buildKnowledgeLimitations(
+        single.intent,
+        single.verdict,
+        single.sources.length,
+        single.searchServiceUnavailable
+      ),
+      sources: single.sources,
+      independentSourceCount: single.independentCount,
+      providerStatuses: single.providerStatuses,
+      checkedAt,
+      cacheHit: false,
+      expiresAt,
+      isTimeSensitive: single.intent.isTimeSensitive,
+      searchServiceUnavailable: single.searchServiceUnavailable,
+    };
+  } else {
+    // Evaluate each extracted assertion independently in parallel
+    const subResults = await Promise.all(
+      assertions.map((a) =>
+        evaluateSingleAssertion(
+          a,
+          deps,
+          factCheckKey,
+          cseKey,
+          cseCx,
+          verifyLinksLive,
+          fetchFn
+        )
+      )
+    );
+
+    const claimBreakdown: TruthCheckClaimBreakdownItem[] = subResults.map((res, idx) => ({
+      assertion: assertions[idx],
+      verdict: res.verdict,
+      note: res.verdictSummary,
+      evidenceBasis: res.evidenceBasis,
+    }));
+
+    // Merge and deduplicate sources across all assertions
+    const sourceByUrl = new Map<string, TruthCheckSource>();
+    for (const r of subResults) {
+      for (const s of r.sources) {
+        const key = s.url.replace(/#.*$/, "");
+        if (!sourceByUrl.has(key)) {
+          sourceByUrl.set(key, s);
+        }
+      }
+    }
+    const mergedSources = Array.from(sourceByUrl.values())
+      .sort((a, b) => a.credibilityTier - b.credibilityTier)
+      .slice(0, 6);
+
+    const independentDomains = new Set(
+      mergedSources.map((s) => {
+        try {
+          return new URL(s.url).hostname.replace(/^www\./, "");
+        } catch {
+          return s.publisher;
+        }
+      })
+    );
+
+    // Merge provider statuses by id
+    const providerMap = new Map<string, SearchProviderStatus>();
+    for (const r of subResults) {
+      for (const ps of r.providerStatuses) {
+        const existing = providerMap.get(ps.id);
+        if (!existing || (existing.status !== "ok" && ps.status === "ok")) {
+          providerMap.set(ps.id, {
+            ...ps,
+            resultsCount: (existing?.resultsCount ?? 0) + ps.resultsCount,
+          });
+        }
+      }
+    }
+
+    const isPositive = (v: TruthCheckVerdict) => v === "TRUE" || v === "MOSTLY TRUE";
+    const isNegative = (v: TruthCheckVerdict) => v === "FALSE" || v === "OUTDATED";
+    const isMixed = (v: TruthCheckVerdict) => v === "PARTLY TRUE" || v === "MISLEADING";
+    const isUnknown = (v: TruthCheckVerdict) =>
+      v === "INSUFFICIENT INFORMATION" || v === "UNVERIFIABLE" || v === "UNVERIFIED";
+
+    const posCount = subResults.filter((r) => isPositive(r.verdict)).length;
+    const negCount = subResults.filter((r) => isNegative(r.verdict)).length;
+    const mixCount = subResults.filter((r) => isMixed(r.verdict)).length;
+    const unkCount = subResults.filter((r) => isUnknown(r.verdict)).length;
+
+    let aggregateVerdict: TruthCheckVerdict;
+    let verdictSummary: string;
+    let claimCategory: string;
+
+    if (posCount > 0 && negCount > 0) {
+      aggregateVerdict = "PARTLY TRUE";
+      verdictSummary = `This multi-part statement mixes accurate and false assertions (${posCount} supported, ${negCount} contradicted).`;
+      claimCategory = "Multi-Claim Statement (Mixed Accuracy)";
+    } else if (posCount === subResults.length) {
+      aggregateVerdict = subResults.every((r) => r.verdict === "TRUE") ? "TRUE" : "MOSTLY TRUE";
+      verdictSummary = `All ${subResults.length} factual assertions in this statement are supported by retrieved evidence.`;
+      claimCategory = "Multi-Claim Statement (Supported)";
+    } else if (negCount === subResults.length) {
+      aggregateVerdict = "FALSE";
+      verdictSummary = `All ${subResults.length} factual assertions in this statement are contradicted by retrieved evidence.`;
+      claimCategory = "Multi-Claim Statement (Contradicted)";
+    } else if (mixCount > 0 || (posCount > 0 && unkCount > 0)) {
+      aggregateVerdict = "PARTLY TRUE";
+      verdictSummary =
+        "Some parts of this compound statement are supported, while other parts are unverified or require important context.";
+      claimCategory = "Multi-Claim Statement (Partially Supported)";
+    } else if (negCount > 0 && unkCount > 0) {
+      aggregateVerdict = "FALSE";
+      verdictSummary =
+        "At least one key assertion is contradicted by evidence, and the remaining part lacks sufficient verification.";
+      claimCategory = "Multi-Claim Statement (Contradicted & Unverified)";
+    } else {
+      aggregateVerdict = "INSUFFICIENT INFORMATION";
+      verdictSummary =
+        "Not enough reliable evidence was found across the assertions in this statement.";
+      claimCategory = "Multi-Claim Statement (Insufficient Evidence)";
+    }
+
+    const whatSourcesSay = subResults
+      .map((r, idx) => `Claim ${idx + 1} (${r.verdict}): ${r.whatSourcesSay.slice(0, 200)}`)
+      .join(" ");
+
+    const analysisConclusion = subResults
+      .map((r, idx) => `(${idx + 1}) "${assertions[idx]}" → ${r.verdict}: ${r.verdictSummary}`)
+      .join(" ");
+
+    const missingEvidence = Array.from(
+      new Set(subResults.flatMap((r) => r.missingEvidence))
+    ).slice(0, 4);
+
+    const anyTimeSensitive = subResults.some((r) => r.intent.isTimeSensitive);
+    const allUnavailable = subResults.every((r) => r.searchServiceUnavailable);
+    const ttlMs = anyTimeSensitive ? 5 * 60_000 : 30 * 60_000;
+    const checkedAt = new Date(nowMs).toISOString();
+    const expiresAt = new Date(nowMs + ttlMs).toISOString();
+
+    payload = {
+      claim: cleaned,
+      verdict: aggregateVerdict,
+      verdictSummary,
+      claimCategory,
+      searchQueryUsed: subResults.map((r) => r.intent.primarySearchQuery).join(" | "),
+      claimBreakdown,
+      whatSourcesSay,
+      analysisConclusion,
+      conflictingSourcesNote:
+        posCount > 0 && negCount > 0
+          ? "Individual assertions within this compound statement have opposite truth values — see the Claim Breakdown below."
+          : null,
+      missingEvidence,
+      uncertainty:
+        posCount > 0 && negCount > 0
+          ? "Compound claims can mislead when a true fact is paired with a false assertion. Review each broken-down claim separately."
+          : subResults.map((r) => r.uncertainty).join(" ").slice(0, 260),
+      confidence: buildConfidence(
+        aggregateVerdict,
+        independentDomains.size,
+        mergedSources.length,
+        subResults.every((r) => r.evidenceBasis === "verified_dataset") ? "dataset" : "live"
+      ),
+      knowledgeLimitations: buildKnowledgeLimitations(
+        wholeIntent,
+        aggregateVerdict,
+        mergedSources.length,
+        allUnavailable
+      ),
+      sources: mergedSources,
+      independentSourceCount: independentDomains.size,
+      providerStatuses: Array.from(providerMap.values()),
+      checkedAt,
+      cacheHit: false,
+      expiresAt,
+      isTimeSensitive: anyTimeSensitive,
+      searchServiceUnavailable: allUnavailable,
+    };
+  }
+
+  if (!payload.searchServiceUnavailable && !deps.bypassCache) {
     if (truthCheckCache.size >= MAX_CACHE_ENTRIES) {
       const oldestKey = truthCheckCache.keys().next().value;
       if (oldestKey) truthCheckCache.delete(oldestKey);
     }
+    const ttlMs = payload.isTimeSensitive ? 5 * 60_000 : 30 * 60_000;
     truthCheckCache.set(cacheKey, { expiresAtMs: nowMs + ttlMs, payload });
   }
 
   writeSystemLog(
     "info",
     "truthcheck",
-    `Checked claim (${analysis.verdict}, ${ranked.length} sources, ${independentCount} independent)`
+    `Checked claim (${payload.verdict}, ${payload.claimBreakdown.length} assertion(s), ${payload.sources.length} sources)`
   );
 
   return payload;

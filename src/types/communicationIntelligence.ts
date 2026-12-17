@@ -56,6 +56,20 @@ export interface QualityMetric {
   note: string;
 }
 
+export interface LocalNlpScore {
+  label: string;
+  score: number; // 0-1
+}
+
+export interface LocalNlpSignals {
+  transformersActive: boolean;
+  sentiment: { label: string; score: number } | null;
+  topEmotions: LocalNlpScore[];
+  topTones: LocalNlpScore[];
+  languageHint: string;
+  nonEnglishNotice: string | null;
+}
+
 export interface EmotionToneRequest {
   message: string;
   context?: CommunicationContextOption;
@@ -94,7 +108,9 @@ export interface EmotionToneAnalysisResult {
   };
   uncertaintyNote: string;
   isShortOrAmbiguous: boolean;
-  providerKey: "gemini" | "webllm" | "safety";
+  localNlpSignals?: LocalNlpSignals;
+  modelAgreementNote?: string | null;
+  providerKey: "webllm" | "webllm+transformers" | "safety";
   modeUsed: string;
   safetyNotice?: {
     heading: string;
@@ -197,8 +213,12 @@ export interface ConflictMediationResult {
     personOneToPersonTwo: string;
     personTwoToPersonOne: string;
   };
+  localNlpSignals?: {
+    personOne: LocalNlpSignals;
+    personTwo: LocalNlpSignals;
+  };
   scopeDisclaimer: string;
-  providerKey: "gemini" | "webllm" | "safety";
+  providerKey: "webllm" | "webllm+transformers" | "safety";
   modeUsed: string;
 }
 
@@ -214,6 +234,6 @@ export interface AlternativeSolutionsRequest {
 export interface AlternativeSolutionsResult {
   proposedSolutions: ConflictSolutionOption[];
   note: string;
-  providerKey: "gemini" | "webllm";
+  providerKey: "webllm" | "webllm+transformers";
   modeUsed: string;
 }

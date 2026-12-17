@@ -16,14 +16,18 @@ import {
   Trash2,
 } from "lucide-react";
 import { useAppSession } from "../../context/AppSessionContext";
-import { analyzeEmotionAndTone } from "../../services/communicationIntelligenceClient";
+import {
+  analyzeEmotionAndTone,
+  cancelLocalInference,
+} from "../../services/communicationIntelligenceClient";
 import type {
   CommunicationContextOption,
   EmotionToneAnalysisResult,
   QualityMetric,
   RecipientOption,
 } from "../../types/communicationIntelligence";
-import { CloudAIConsentBanner, ProviderNoticeBanner } from "../AI/AIRouterNotice";
+import { ProviderNoticeBanner } from "../AI/AIRouterNotice";
+import { LocalAIReadinessPanel } from "../AI/LocalAIReadinessPanel";
 
 const MAX_MESSAGE_LENGTH = 4000;
 
@@ -119,6 +123,7 @@ export function EmotionTonePage() {
   const [context, setContext] = useState<CommunicationContextOption>("");
   const [recipient, setRecipient] = useState<RecipientOption>("");
   const [loading, setLoading] = useState(false);
+  const [progressStage, setProgressStage] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<EmotionToneAnalysisResult | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -131,6 +136,7 @@ export function EmotionTonePage() {
   useEffect(() => {
     return () => {
       abortControllerRef.current?.abort();
+      cancelLocalInference();
     };
   }, []);
 
@@ -174,6 +180,7 @@ export function EmotionTonePage() {
 
     inFlightRef.current = true;
     setLoading(true);
+    setProgressStage("Preparing on-device models...");
     setError(null);
 
     abortControllerRef.current?.abort();
@@ -187,13 +194,14 @@ export function EmotionTonePage() {
           context,
           recipient,
         },
-        controller.signal
+        controller.signal,
+        (stage) => setProgressStage(stage)
       );
 
       setResult(analysis);
       logLocalGuestActivity(
         "Emotion & Tone Intelligence",
-        `Analysed message tone (${analysis.primaryEmotion})`,
+        `Analysed message tone locally (${analysis.primaryEmotion})`,
         "feature_opened"
       );
 
@@ -207,18 +215,29 @@ export function EmotionTonePage() {
       setError(
         err instanceof Error
           ? err.message
-          : "KindBean could not analyse this message right now. Please try again."
+          : "KindBean could not analyse this message locally right now. Please try again."
       );
     } finally {
       inFlightRef.current = false;
       setLoading(false);
+      setProgressStage("");
     }
+  };
+
+  const handleCancelInference = () => {
+    abortControllerRef.current?.abort();
+    cancelLocalInference();
+    inFlightRef.current = false;
+    setLoading(false);
+    setProgressStage("");
   };
 
   const handleClearInput = () => {
     abortControllerRef.current?.abort();
+    cancelLocalInference();
     inFlightRef.current = false;
     setLoading(false);
+    setProgressStage("");
     setMessage("");
     setContext("");
     setRecipient("");
@@ -265,11 +284,11 @@ export function EmotionTonePage() {
             </p>
           </div>
           <div className="text-xs text-slate-500">
-            Private analysis · Messages are not saved permanently
+            100% local in-browser analysis · Never sent to Gemini or cloud servers
           </div>
         </div>
 
-        <CloudAIConsentBanner />
+        <LocalAIReadinessPanel featureName="Emotion & Tone Intelligence" />
 
         {/* Sample quick-fill scenarios */}
         <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-4">
@@ -409,6 +428,16 @@ export function EmotionTonePage() {
                 )}
               </button>
 
+              {loading && (
+                <button
+                  type="button"
+                  onClick={handleCancelInference}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm font-semibold text-rose-800 transition-colors hover:bg-rose-100"
+                >
+                  <span>Cancel</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={handleClearInput}
@@ -421,34 +450,37 @@ export function EmotionTonePage() {
             </div>
 
             <p className="text-xs text-slate-500">
-              Supports thoughtful analysis in English and multilingual messages.
+              Processed locally in your browser via WebLLM &amp; Transformers.js.
             </p>
           </div>
         </form>
       </section>
 
-      <ProviderNoticeBanner
-        modeUsed={result?.modeUsed}
-        fallbackNotice={
-          result?.providerKey === "webllm"
-            ? "Analysed locally with your on-device WebLLM backup model."
-            : undefined
-        }
-      />
+      <ProviderNoticeBanner modeUsed={result?.modeUsed} />
 
       {/* Loading Skeleton */}
       {loading && (
         <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-xs sm:p-8">
-          <div className="flex items-center gap-3">
-            <Loader2 className="h-5 w-5 animate-spin text-slate-600" />
-            <div>
-              <h2 className="font-display text-base font-bold text-slate-900">
-                Reading emotional nuance and recipient impact...
-              </h2>
-              <p className="text-xs text-slate-500">
-                Evaluating tone, clarity, potential misunderstandings, and meaning-preserving rewrites.
-              </p>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <Loader2 className="h-5 w-5 animate-spin text-slate-600" />
+              <div>
+                <h2 className="font-display text-base font-bold text-slate-900">
+                  {progressStage || "Running on-device emotion & tone analysis..."}
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Running 100% locally in your browser — evaluating tone, clarity, recipient
+                  impact, and meaning-preserving rewrites.
+                </p>
+              </div>
             </div>
+            <button
+              type="button"
+              onClick={handleCancelInference}
+              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            >
+              Stop Local Inference
+            </button>
           </div>
           <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             {[1, 2, 3, 4].map((n) => (
@@ -569,6 +601,38 @@ export function EmotionTonePage() {
                   {result.communicationTones.join(" · ")}
                 </div>
               </div>
+
+              {result.localNlpSignals?.transformersActive && (
+                <div className="mt-4 rounded-2xl border border-teal-200/80 bg-teal-50/50 p-4 text-xs text-teal-950">
+                  <div className="font-semibold">
+                    Independent Transformers.js Signal (CPU WASM)
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-teal-900">
+                    {result.localNlpSignals.sentiment && (
+                      <span>
+                        Sentiment: <strong>{result.localNlpSignals.sentiment.label}</strong> (
+                        {Math.round(result.localNlpSignals.sentiment.score * 100)}%)
+                      </span>
+                    )}
+                    {result.localNlpSignals.topEmotions[0] && (
+                      <span>
+                        Top Zero-Shot Emotion:{" "}
+                        <strong>{result.localNlpSignals.topEmotions[0].label}</strong> (
+                        {Math.round(result.localNlpSignals.topEmotions[0].score * 100)}%)
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {result.modelAgreementNote && (
+                <div className="mt-3 flex items-start gap-2 rounded-2xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-amber-950">
+                  <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                  <span>
+                    <strong>Model comparison note:</strong> {result.modelAgreementNote}
+                  </span>
+                </div>
+              )}
             </div>
 
             <div className="flex flex-col justify-between rounded-3xl border border-slate-200 bg-white p-6 shadow-xs lg:col-span-5">

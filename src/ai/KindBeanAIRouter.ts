@@ -165,10 +165,37 @@ export type TruthCheckVerdict =
   | "TRUE"
   | "MOSTLY TRUE"
   | "PARTLY TRUE"
-  | "FALSE"
   | "MISLEADING"
+  | "FALSE"
+  | "UNVERIFIABLE"
+  | "INSUFFICIENT INFORMATION"
   | "UNVERIFIED"
   | "OUTDATED";
+
+export interface TruthCheckClaimBreakdownItem {
+  assertion: string;
+  verdict: TruthCheckVerdict;
+  note: string;
+  evidenceBasis:
+    | "verified_dataset"
+    | "live_search"
+    | "insufficient_evidence"
+    | "opinion_or_ambiguous";
+}
+
+export interface TruthCheckConfidence {
+  level: "High" | "Moderate" | "Low";
+  score: number;
+  disclaimer: string;
+}
+
+export interface TruthCheckKnowledgeLimitations {
+  category:
+    | "verifiable_with_evidence"
+    | "requires_current_information"
+    | "insufficient_evidence";
+  explanation: string;
+}
 
 export interface TruthCheckSourceItem {
   id: string;
@@ -197,12 +224,15 @@ export interface UnifiedTruthCheckOutput {
   verdictSummary: string;
   claimCategory: string;
   searchQueryUsed: string;
+  claimBreakdown?: TruthCheckClaimBreakdownItem[];
   whatSourcesSay: string;
   analysisConclusion: string;
   conflictingSourcesNote: string | null;
   availableEvidence: string;
   missingEvidence: string[];
   uncertainty: string;
+  confidence?: TruthCheckConfidence;
+  knowledgeLimitations?: TruthCheckKnowledgeLimitations;
   explanation: string;
   sources: TruthCheckSourceItem[];
   independentSourceCount: number;
@@ -1994,11 +2024,14 @@ export class KindBeanAIRouter {
         verdictSummary?: string;
         claimCategory?: string;
         searchQueryUsed?: string;
+        claimBreakdown?: TruthCheckClaimBreakdownItem[];
         whatSourcesSay?: string;
         analysisConclusion?: string;
         conflictingSourcesNote?: string | null;
         missingEvidence?: string[];
         uncertainty?: string;
+        confidence?: TruthCheckConfidence;
+        knowledgeLimitations?: TruthCheckKnowledgeLimitations;
         sources?: TruthCheckSourceItem[];
         independentSourceCount?: number;
         providerStatuses?: TruthCheckProviderStatus[];
@@ -2020,7 +2053,7 @@ export class KindBeanAIRouter {
 
       const quotaWarning = providerStatuses.find((p) => p.status === "quota_exceeded");
       const fallbackNotice = payload.searchServiceUnavailable
-        ? "External search providers could not be reached right now. No sources were invented; verdict remains Unverified."
+        ? "External search providers could not be reached right now. No sources were invented; verdict remains Insufficient Information."
         : quotaWarning
         ? `${quotaWarning.name} quota was temporarily reached; KindBean checked remaining available public sources.`
         : undefined;
@@ -2033,10 +2066,9 @@ export class KindBeanAIRouter {
         verdictSummary: payload.verdictSummary ?? "Evidence review complete.",
         claimCategory: payload.claimCategory ?? "Evidence Review",
         searchQueryUsed: payload.searchQueryUsed ?? trimmed.slice(0, 120),
-        whatSourcesSay:
-          payload.whatSourcesSay ?? "No source text returned.",
-        analysisConclusion:
-          payload.analysisConclusion ?? "See retrieved sources below.",
+        claimBreakdown: Array.isArray(payload.claimBreakdown) ? payload.claimBreakdown : [],
+        whatSourcesSay: payload.whatSourcesSay ?? "No source text returned.",
+        analysisConclusion: payload.analysisConclusion ?? "See retrieved sources below.",
         conflictingSourcesNote: payload.conflictingSourcesNote ?? null,
         availableEvidence: payload.whatSourcesSay ?? "See retrieved sources.",
         missingEvidence: Array.isArray(payload.missingEvidence)
@@ -2045,6 +2077,8 @@ export class KindBeanAIRouter {
         uncertainty:
           payload.uncertainty ??
           "Check source dates and primary institutions for complete context.",
+        confidence: payload.confidence,
+        knowledgeLimitations: payload.knowledgeLimitations,
         explanation:
           payload.analysisConclusion ??
           payload.verdictSummary ??
@@ -2059,7 +2093,7 @@ export class KindBeanAIRouter {
         searchServiceUnavailable: Boolean(payload.searchServiceUnavailable),
         providerKey: "basic",
         modeUsed: sources.some((s) => s.originProvider === "verified_dataset")
-          ? "KindBean Verified Authoritative Dataset"
+          ? "KindBean Verified Authoritative Dataset + Live Search"
           : sources.some((s) => s.originProvider === "google_fact_check")
           ? "Live Web & Google Fact Check Evidence"
           : "Live Authoritative Web Search Evidence",

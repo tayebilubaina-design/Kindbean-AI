@@ -66,6 +66,16 @@ export class TransformersProvider {
   private backend: "webgpu" | "wasm" | null = null;
   private error: string | null = null;
   private cancelled = false;
+  private inferenceQueue: Promise<unknown> = Promise.resolve();
+
+  private enqueueInference<T>(task: () => Promise<T>): Promise<T> {
+    const next = this.inferenceQueue.then(task, task);
+    this.inferenceQueue = next.then(
+      () => undefined,
+      () => undefined
+    );
+    return next;
+  }
 
   private isCacheApiAvailable(): boolean {
     return typeof window !== "undefined" && "caches" in window;
@@ -289,33 +299,42 @@ export class TransformersProvider {
     text: string
   ): Promise<{ label: string; score: number } | null> {
     if (!this.sentimentPipe) return null;
-    const output = (await this.sentimentPipe(text.slice(0, 512))) as Array<{
-      label: string;
-      score: number;
-    }>;
-    if (!Array.isArray(output) || !output[0]) return null;
-    return { label: output[0].label, score: output[0].score };
+    return await this.enqueueInference(async () => {
+      if (!this.sentimentPipe) return null;
+      const output = (await this.sentimentPipe(text.slice(0, 512))) as Array<{
+        label: string;
+        score: number;
+      }>;
+      if (!Array.isArray(output) || !output[0]) return null;
+      return { label: output[0].label, score: output[0].score };
+    });
   }
 
   async classifyLabels(
     text: string,
-    candidateLabels: string[]
+    candidateLabels: string[],
+    multiLabel = false
   ): Promise<{ topLabel: string; topScore: number; scores: Array<{ label: string; score: number }> } | null> {
     if (!this.zeroShotPipe) return null;
-    const res = (await this.zeroShotPipe(text.slice(0, 512), candidateLabels)) as {
-      labels: string[];
-      scores: number[];
-    };
-    if (!res?.labels?.length) return null;
-    const pairs = res.labels.map((label, idx) => ({
-      label,
-      score: res.scores[idx] ?? 0,
-    }));
-    return {
-      topLabel: pairs[0].label,
-      topScore: pairs[0].score,
-      scores: pairs,
-    };
+    return await this.enqueueInference(async () => {
+      if (!this.zeroShotPipe) return null;
+      const res = (await this.zeroShotPipe(text.slice(0, 512), candidateLabels, {
+        multi_label: multiLabel,
+      })) as {
+        labels: string[];
+        scores: number[];
+      };
+      if (!res?.labels?.length) return null;
+      const pairs = res.labels.map((label, idx) => ({
+        label,
+        score: res.scores[idx] ?? 0,
+      }));
+      return {
+        topLabel: pairs[0].label,
+        topScore: pairs[0].score,
+        scores: pairs,
+      };
+    });
   }
 
   async unload(onUpdate?: (state: TransformersProgressState) => void): Promise<void> {

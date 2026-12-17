@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { useAppSession } from "../../context/AppSessionContext";
 import {
+  cancelLocalInference,
   generateAlternativeSolutions,
   mediateConflict,
 } from "../../services/communicationIntelligenceClient";
@@ -28,7 +29,8 @@ import type {
   ConflictSideAnalysis,
   RelationshipOption,
 } from "../../types/communicationIntelligence";
-import { CloudAIConsentBanner, ProviderNoticeBanner } from "../AI/AIRouterNotice";
+import { ProviderNoticeBanner } from "../AI/AIRouterNotice";
+import { LocalAIReadinessPanel } from "../AI/LocalAIReadinessPanel";
 
 const MAX_PERSPECTIVE_LENGTH = 4000;
 
@@ -213,6 +215,7 @@ export function ConflictMediatorPage() {
   const [conflictCategory, setConflictCategory] = useState<ConflictCategoryOption>("");
 
   const [loading, setLoading] = useState(false);
+  const [progressStage, setProgressStage] = useState<string>("");
   const [altLoading, setAltLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [altError, setAltError] = useState<string | null>(null);
@@ -225,6 +228,12 @@ export function ConflictMediatorPage() {
   const altInFlightRef = useRef(false);
   const abortControllerRef = useRef<AbortController | null>(null);
   const altAbortControllerRef = useRef<AbortController | null>(null);
+  const mediatedSnapshotRef = useRef<{
+    personOnePerspective: string;
+    personTwoPerspective: string;
+    relationship: RelationshipOption;
+    conflictCategory: ConflictCategoryOption;
+  } | null>(null);
   const personOneRef = useRef<HTMLTextAreaElement | null>(null);
   const resultsRef = useRef<HTMLDivElement | null>(null);
   const solutionsRef = useRef<HTMLDivElement | null>(null);
@@ -233,6 +242,7 @@ export function ConflictMediatorPage() {
     return () => {
       abortControllerRef.current?.abort();
       altAbortControllerRef.current?.abort();
+      cancelLocalInference();
     };
   }, []);
 
@@ -276,6 +286,7 @@ export function ConflictMediatorPage() {
 
     inFlightRef.current = true;
     setLoading(true);
+    setProgressStage("Preparing on-device neutral mediation...");
     setError(null);
     setAltError(null);
     setAltNote(null);
@@ -292,16 +303,23 @@ export function ConflictMediatorPage() {
           relationship,
           conflictCategory,
         },
-        controller.signal
+        controller.signal,
+        (stage) => setProgressStage(stage)
       );
 
+      mediatedSnapshotRef.current = {
+        personOnePerspective: p1,
+        personTwoPerspective: p2,
+        relationship,
+        conflictCategory,
+      };
       setResult(mediation);
       setUsedSolutionTitles(mediation.proposedSolutions.map((s) => s.title));
       logLocalGuestActivity(
         "AI Conflict Mediator",
         mediation.safetyPriorityTriggered
-          ? "Completed safety-first conflict guidance"
-          : "Completed neutral two-perspective mediation",
+          ? "Completed local safety-first conflict guidance"
+          : "Completed local neutral two-perspective mediation",
         "feature_opened"
       );
 
@@ -315,12 +333,24 @@ export function ConflictMediatorPage() {
       setError(
         err instanceof Error
           ? err.message
-          : "KindBean could not complete the mediation right now. Please try again."
+          : "KindBean could not complete the local mediation right now. Please try again."
       );
     } finally {
       inFlightRef.current = false;
       setLoading(false);
+      setProgressStage("");
     }
+  };
+
+  const handleCancelInference = () => {
+    abortControllerRef.current?.abort();
+    altAbortControllerRef.current?.abort();
+    cancelLocalInference();
+    inFlightRef.current = false;
+    altInFlightRef.current = false;
+    setLoading(false);
+    setAltLoading(false);
+    setProgressStage("");
   };
 
   const handleGenerateAlternatives = async () => {
@@ -334,13 +364,15 @@ export function ConflictMediatorPage() {
     const controller = new AbortController();
     altAbortControllerRef.current = controller;
 
+    const snap = mediatedSnapshotRef.current;
+
     try {
       const altRes = await generateAlternativeSolutions(
         {
-          personOnePerspective: personOneText.trim(),
-          personTwoPerspective: personTwoText.trim(),
-          relationship,
-          conflictCategory,
+          personOnePerspective: snap?.personOnePerspective ?? personOneText.trim(),
+          personTwoPerspective: snap?.personTwoPerspective ?? personTwoText.trim(),
+          relationship: snap?.relationship ?? relationship,
+          conflictCategory: snap?.conflictCategory ?? conflictCategory,
           existingOverview: result.overview,
           existingSolutionTitles: usedSolutionTitles,
         },
@@ -371,7 +403,7 @@ export function ConflictMediatorPage() {
       setAltError(
         err instanceof Error
           ? err.message
-          : "Could not generate alternative solutions right now. Please try again."
+          : "Could not generate alternative solutions locally right now. Please try again."
       );
     } finally {
       altInFlightRef.current = false;
@@ -382,10 +414,13 @@ export function ConflictMediatorPage() {
   const handleClearConversation = () => {
     abortControllerRef.current?.abort();
     altAbortControllerRef.current?.abort();
+    cancelLocalInference();
     inFlightRef.current = false;
     altInFlightRef.current = false;
+    mediatedSnapshotRef.current = null;
     setLoading(false);
     setAltLoading(false);
+    setProgressStage("");
     setPersonOneText("");
     setPersonTwoText("");
     setRelationship("");
@@ -423,11 +458,11 @@ export function ConflictMediatorPage() {
           </div>
 
           <div className="max-w-xs text-xs leading-relaxed text-slate-500">
-            Private session · Not legal, medical, therapeutic, or emergency advice
+            100% local in-browser mediation · Not legal, medical, therapeutic, or emergency advice
           </div>
         </div>
 
-        <CloudAIConsentBanner />
+        <LocalAIReadinessPanel featureName="AI Conflict Mediator" />
 
         {/* Sample scenarios */}
         <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-4">
@@ -609,6 +644,16 @@ export function ConflictMediatorPage() {
                 )}
               </button>
 
+              {loading && (
+                <button
+                  type="button"
+                  onClick={handleCancelInference}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm font-semibold text-rose-800 transition-colors hover:bg-rose-100"
+                >
+                  <span>Cancel</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={handleClearConversation}
@@ -620,8 +665,8 @@ export function ConflictMediatorPage() {
             </div>
 
             <p className="text-xs text-slate-500">
-              KindBean remains strictly neutral and never declares either side &ldquo;right&rdquo; or
-              &ldquo;wrong&rdquo;.
+              Runs 100% locally via WebLLM &amp; Transformers.js · Never declares either side
+              &ldquo;right&rdquo; or &ldquo;wrong&rdquo;.
             </p>
           </div>
         </form>
@@ -632,17 +677,26 @@ export function ConflictMediatorPage() {
       {/* Loading State */}
       {loading && (
         <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-xs sm:p-8">
-          <div className="flex items-center gap-3">
-            <Loader2 className="h-5 w-5 animate-spin text-indigo-700" />
-            <div>
-              <h2 className="font-display text-base font-bold text-slate-900">
-                Reviewing both perspectives neutrally...
-              </h2>
-              <p className="text-xs text-slate-500">
-                Identifying shared concerns, core disagreements, empathy insights, and practical
-                resolutions.
-              </p>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <Loader2 className="h-5 w-5 animate-spin text-indigo-700" />
+              <div>
+                <h2 className="font-display text-base font-bold text-slate-900">
+                  {progressStage || "Reviewing both perspectives neutrally on-device..."}
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Running 100% locally in your browser — identifying shared concerns, core
+                  disagreements, empathy insights, and practical resolutions.
+                </p>
+              </div>
             </div>
+            <button
+              type="button"
+              onClick={handleCancelInference}
+              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            >
+              Stop Local Inference
+            </button>
           </div>
           <div className="mt-6 grid grid-cols-1 gap-4 lg:grid-cols-2">
             <div className="h-44 animate-pulse rounded-2xl bg-slate-100" />

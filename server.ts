@@ -49,11 +49,6 @@ import {
 } from "./server/deedService.ts";
 import { handleMobileTransform } from "./server/mobileTransformService.ts";
 import {
-  handleAlternativeSolutions,
-  handleConflictMediation,
-  handleEmotionToneAnalysis,
-} from "./server/communicationIntelligenceService.ts";
-import {
   handleGetDailyStories,
   handleRefreshDailyStories,
 } from "./server/dailyStoriesService.ts";
@@ -1300,17 +1295,21 @@ async function startServer() {
     void handleMobileTransform(req, res);
   });
 
-  app.post("/api/intelligence/emotion-tone", aiLimiter, (req: Request, res: Response) => {
-    void handleEmotionToneAnalysis(req, res);
-  });
+  // Emotion & Tone Intelligence and AI Conflict Mediator run 100% locally in-browser
+  // using WebLLM + Transformers.js and must NEVER invoke Gemini Cloud AI.
+  const localOnlyHandler = (_req: Request, res: Response) => {
+    res.status(410).json({
+      ok: false,
+      errorCode: "LOCAL_ONLY_FEATURE",
+      error:
+        "This feature runs 100% locally in your browser using WebLLM and Transformers.js. No user messages are processed via Gemini Cloud AI.",
+      fallbackAllowed: false,
+    });
+  };
 
-  app.post("/api/mediation/analyze", aiLimiter, (req: Request, res: Response) => {
-    void handleConflictMediation(req, res);
-  });
-
-  app.post("/api/mediation/alternatives", aiLimiter, (req: Request, res: Response) => {
-    void handleAlternativeSolutions(req, res);
-  });
+  app.post("/api/intelligence/emotion-tone", aiLimiter, localOnlyHandler);
+  app.post("/api/mediation/analyze", aiLimiter, localOnlyHandler);
+  app.post("/api/mediation/alternatives", aiLimiter, localOnlyHandler);
 
   app.get("/api/stories/daily", aiLimiter, (req: Request, res: Response) => {
     void handleGetDailyStories(req, res);

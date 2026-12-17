@@ -767,7 +767,7 @@ export const VERIFIED_FACT_DATASET: VerifiedFactEntry[] = [
     category: "Physics & Chemistry",
     match: (c) => {
       if (!/\bwater\b/.test(c) || !/\bboil/.test(c)) return null;
-      const degC = c.match(/\b(-?\d+(?:\.\d+)?)\s*(?:°\s*c|degrees?\s*c|celsius|centigrade)\b/);
+      const degC = c.match(/\b(-?\d+(?:\.\d+)?)\s*(?:°\s*c|degrees?\s*(?:c|celsius|centigrade)|celsius|centigrade)\b/);
       if (degC) {
         const val = Number(degC[1]);
         if (Math.abs(val - 100) < 0.5) return hasNegationNear(c) ? "contradicts" : "affirms";
@@ -777,7 +777,7 @@ export const VERIFIED_FACT_DATASET: VerifiedFactEntry[] = [
         }
         return "contradicts";
       }
-      const degF = c.match(/\b(-?\d+(?:\.\d+)?)\s*(?:°\s*f|degrees?\s*f|fahrenheit)\b/);
+      const degF = c.match(/\b(-?\d+(?:\.\d+)?)\s*(?:°\s*f|degrees?\s*(?:f|fahrenheit)|fahrenheit)\b/);
       if (degF) {
         const val = Number(degF[1]);
         if (Math.abs(val - 212) < 0.5) return hasNegationNear(c) ? "contradicts" : "affirms";
