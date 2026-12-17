@@ -12,6 +12,8 @@ import {
 import { kindAIController, type UnifiedRewriteOutput } from "../../ai/KindAIController";
 import { useAppSession } from "../../context/AppSessionContext";
 import { ProviderNoticeBanner } from "../AI/AIRouterNotice";
+import blueMascotImg from "../../assets/images/kindbean_mascot_blue_1796389348552.jpg";
+import pinkMascotImg from "../../assets/images/kindbean_mascot_pink_1796389348514.jpg";
 
 const SAMPLE_DRAFTS = [
   {
@@ -49,9 +51,7 @@ export function KindnessLabStudio({
 
   const isPink = theme === "pink-hero";
   const isFlagship = variant === "flagship";
-  const mascotSrc = isPink
-    ? "/src/assets/images/kindbean_mascot_pink_1796389348514.jpg"
-    : "/src/assets/images/kindbean_mascot_blue_1796389348552.jpg";
+  const mascotSrc = isPink ? pinkMascotImg : blueMascotImg;
 
   const primaryBtn = isPink
     ? "bg-pink-600 hover:bg-pink-700 text-white"

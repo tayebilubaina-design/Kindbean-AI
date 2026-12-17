@@ -123,6 +123,13 @@ interface AppSessionContextValue {
 
 const AppSessionContext = createContext<AppSessionContextValue | null>(null);
 
+function safeRandomId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `kb_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export function AppSessionProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<SessionUser | null>(null);
   const [guestTheme, setGuestTheme] = useState<HeroTheme>("blue-hero");
@@ -275,7 +282,7 @@ export function AppSessionProvider({ children }: { children: React.ReactNode }) 
       void trackPrivacySafeActivity(eventType, featureName, summary);
       setRecentActivity((prev) => [
         {
-          id: crypto.randomUUID(),
+          id: safeRandomId(),
           event_type: eventType,
           feature_name: featureName,
           summary,
@@ -308,11 +315,15 @@ export function AppSessionProvider({ children }: { children: React.ReactNode }) 
   const toggleParentSummary = useCallback(
     async (enabled: boolean) => {
       if (!user) return;
-      const res = await apiRequest<{ user: SessionUser }>("/api/user/preferences", {
-        method: "PATCH",
-        body: JSON.stringify({ parentSummaryEnabled: enabled }),
-      });
-      setUser(res.user);
+      try {
+        const res = await apiRequest<{ user: SessionUser }>("/api/user/preferences", {
+          method: "PATCH",
+          body: JSON.stringify({ parentSummaryEnabled: enabled }),
+        });
+        setUser(res.user);
+      } catch {
+        // Keep current preference cleanly on transient network error
+      }
     },
     [user]
   );
@@ -353,7 +364,7 @@ export function AppSessionProvider({ children }: { children: React.ReactNode }) 
       if (delta > 0) {
         setRewardHistory((prev) => [
           {
-            id: crypto.randomUUID(),
+            id: safeRandomId(),
             action_type: "verify_and_earn",
             points_delta: delta,
             reason: "Positive message verified (+10 pts, session)",
@@ -407,7 +418,7 @@ export function AppSessionProvider({ children }: { children: React.ReactNode }) 
       setGuestPoints(next);
       setRewardHistory((prev) => [
         {
-          id: crypto.randomUUID(),
+          id: safeRandomId(),
           action_type: "daily_read",
           points_delta: 2,
           reason: "Completed daily motivational reading",
@@ -445,7 +456,7 @@ export function AppSessionProvider({ children }: { children: React.ReactNode }) 
       setGuestPoints(next);
       setRewardHistory((prev) => [
         {
-          id: crypto.randomUUID(),
+          id: safeRandomId(),
           action_type: "challenge",
           points_delta: 10,
           reason: `Completed challenge: ${title}`,
@@ -482,7 +493,7 @@ export function AppSessionProvider({ children }: { children: React.ReactNode }) 
 
       if (guestUsedDeeds.includes(normalized)) {
         const dupSub: DeedSubmission = {
-          id: crypto.randomUUID(),
+          id: safeRandomId(),
           user_id: "guest",
           deed_text: cleaned,
           status: "REJECTED",
@@ -533,7 +544,7 @@ export function AppSessionProvider({ children }: { children: React.ReactNode }) 
         setGuestPoints(nextTotal);
         setRewardHistory((prev) => [
           {
-            id: crypto.randomUUID(),
+            id: safeRandomId(),
             action_type: "kindsprout_deed",
             points_delta: awarded,
             reason: `KindSprout deed approved (+${awarded} pts, session)`,
@@ -544,7 +555,7 @@ export function AppSessionProvider({ children }: { children: React.ReactNode }) 
       }
 
       const guestSub: DeedSubmission = {
-        id: crypto.randomUUID(),
+        id: safeRandomId(),
         user_id: "guest",
         deed_text: evalRes.deedText,
         status: ev.status,

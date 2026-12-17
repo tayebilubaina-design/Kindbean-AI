@@ -17,6 +17,8 @@ import {
   KINDNESS_CHALLENGES,
   getTodaysQuote,
 } from "../../services/kindBeanContent";
+import blueMascotImg from "../../assets/images/kindbean_mascot_blue_1796389348552.jpg";
+import pinkMascotImg from "../../assets/images/kindbean_mascot_pink_1796389348514.jpg";
 
 function statusBadgeClasses(status: DeedStatus): string {
   if (status === "APPROVED") {
@@ -76,6 +78,7 @@ export function RewardsPage() {
 
   const [challengeMsg, setChallengeMsg] = useState<string | null>(null);
   const challengeSubmittingRef = useRef(false);
+  const [mascotFailed, setMascotFailed] = useState(false);
 
   const isPink = theme === "pink-hero";
   const primaryBtn = isPink
@@ -84,9 +87,7 @@ export function RewardsPage() {
   const softAccentBg = isPink
     ? "border-pink-200 bg-pink-50/60 text-pink-800"
     : "border-sky-200 bg-sky-50/60 text-sky-800";
-  const mascotSrc = isPink
-    ? "/src/assets/images/kindbean_mascot_pink_1796389348514.jpg"
-    : "/src/assets/images/kindbean_mascot_blue_1796389348552.jpg";
+  const mascotSrc = isPink ? pinkMascotImg : blueMascotImg;
 
   const todayStr = new Date().toISOString().slice(0, 10);
   const alreadyReadToday = lastReadDate === todayStr;
@@ -170,12 +171,25 @@ export function RewardsPage() {
     setChecking(true);
     try {
       const result = await kindAIController.verifyAndCorrectMessage(trimmed);
-      const rewardRes = await submitVerifyAndEarn(trimmed, result.isPositive);
-      setPracticeFeedback({
-        awarded: rewardRes.pointsAwarded,
-        note: rewardRes.note,
-        coaching: result.isPositive ? undefined : result.correctedSentence ?? undefined,
-      });
+      try {
+        const rewardRes = await submitVerifyAndEarn(trimmed, result.isPositive);
+        setPracticeFeedback({
+          awarded: rewardRes.pointsAwarded,
+          note: rewardRes.note,
+          coaching: result.isPositive ? undefined : result.correctedSentence ?? undefined,
+        });
+      } catch (rewardErr) {
+        setPracticeFeedback({
+          awarded: 0,
+          note:
+            rewardErr instanceof Error
+              ? rewardErr.message
+              : result.isPositive
+              ? "Your sentence is positive and respectful!"
+              : "0 points rewarded — try the kinder version below.",
+          coaching: result.isPositive ? undefined : result.correctedSentence ?? undefined,
+        });
+      }
     } catch (err) {
       setPracticeError(
         err instanceof Error ? err.message : "Could not check this message right now."
@@ -272,12 +286,23 @@ export function RewardsPage() {
       >
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="flex items-start gap-3.5">
-            <img
-              src={mascotSrc}
-              alt="KindBean Mascot"
-              referrerPolicy="no-referrer"
-              className="hidden h-12 w-12 shrink-0 rounded-2xl border border-slate-200 object-cover sm:block"
-            />
+            {!mascotFailed ? (
+              <img
+                src={mascotSrc}
+                alt="KindBean Mascot"
+                referrerPolicy="no-referrer"
+                onError={() => setMascotFailed(true)}
+                className="hidden h-12 w-12 shrink-0 rounded-2xl border border-slate-200 object-cover sm:block"
+              />
+            ) : (
+              <div
+                className={`hidden h-12 w-12 shrink-0 items-center justify-center rounded-2xl font-display text-sm font-bold text-white sm:flex ${
+                  isPink ? "bg-pink-600" : "bg-sky-600"
+                }`}
+              >
+                KB
+              </div>
+            )}
             <div>
               <div className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold ${softAccentBg}`}>
                 <Sprout className="h-3.5 w-3.5" />

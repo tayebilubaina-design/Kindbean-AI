@@ -108,7 +108,12 @@ export class GeminiProvider {
         available?: boolean;
         model?: string;
         cooldownRemainingSec?: number;
-        cooldownReason?: "QUOTA_EXCEEDED" | "RATE_LIMITED" | null;
+        cooldownReason?:
+          | "QUOTA_EXCEEDED"
+          | "RATE_LIMITED"
+          | "INVALID_KEY"
+          | "MODEL_NOT_FOUND"
+          | null;
         lastErrorCategory?: string | null;
         lastErrorMessage?: string | null;
       } | null = null;
@@ -134,7 +139,12 @@ export class GeminiProvider {
           geminiApiReady?: boolean;
           geminiModel?: string;
           geminiCooldownRemainingSec?: number;
-          geminiCooldownReason?: "QUOTA_EXCEEDED" | "RATE_LIMITED" | null;
+          geminiCooldownReason?:
+            | "QUOTA_EXCEEDED"
+            | "RATE_LIMITED"
+            | "INVALID_KEY"
+            | "MODEL_NOT_FOUND"
+            | null;
           geminiLastErrorCategory?: string | null;
           geminiLastErrorMessage?: string | null;
         };
@@ -207,7 +217,10 @@ export class GeminiProvider {
     if (this.cooldownUntil <= Date.now()) {
       if (
         this.cooldownUntil > 0 &&
-        (this.lastErrorCode === "QUOTA_EXCEEDED" || this.lastErrorCode === "RATE_LIMITED")
+        (this.lastErrorCode === "QUOTA_EXCEEDED" ||
+          this.lastErrorCode === "RATE_LIMITED" ||
+          this.lastErrorCode === "INVALID_KEY" ||
+          this.lastErrorCode === "MODEL_NOT_FOUND")
       ) {
         this.cooldownUntil = 0;
         this.lastErrorCode = null;

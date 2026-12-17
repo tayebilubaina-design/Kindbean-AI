@@ -235,7 +235,12 @@ const SERVER_UNSAFE_OUTPUT_PATTERNS = [
 ];
 
 let geminiCooldownUntil = 0;
-let geminiCooldownReason: "QUOTA_EXCEEDED" | "RATE_LIMITED" | null = null;
+let geminiCooldownReason:
+  | "QUOTA_EXCEEDED"
+  | "RATE_LIMITED"
+  | "INVALID_KEY"
+  | "MODEL_NOT_FOUND"
+  | null = null;
 let lastGeminiErrorCategory: AIErrorCategory | null = null;
 let lastGeminiErrorMessage: string | null = null;
 
@@ -278,7 +283,12 @@ export function getGeminiHealthStatus(): {
   available: boolean;
   model: string;
   cooldownRemainingSec: number;
-  cooldownReason: "QUOTA_EXCEEDED" | "RATE_LIMITED" | null;
+  cooldownReason:
+    | "QUOTA_EXCEEDED"
+    | "RATE_LIMITED"
+    | "INVALID_KEY"
+    | "MODEL_NOT_FOUND"
+    | null;
   lastErrorCategory: AIErrorCategory | null;
   lastErrorMessage: string | null;
 } {
@@ -793,7 +803,12 @@ export async function executeCentralAI(req: Request, res: Response): Promise<voi
     lastGeminiErrorCategory = classified.errorCategory;
     lastGeminiErrorMessage = classified.userMessage;
 
-    if (classified.errorCode === "QUOTA_EXCEEDED" || classified.errorCode === "RATE_LIMITED") {
+    if (
+      classified.errorCode === "QUOTA_EXCEEDED" ||
+      classified.errorCode === "RATE_LIMITED" ||
+      classified.errorCode === "INVALID_KEY" ||
+      classified.errorCode === "MODEL_NOT_FOUND"
+    ) {
       geminiCooldownUntil = Date.now() + classified.cooldownMs;
       geminiCooldownReason = classified.errorCode;
     }
@@ -966,7 +981,12 @@ export async function runCentralGeminiDirect(options: {
     lastGeminiErrorCategory = classified.errorCategory;
     lastGeminiErrorMessage = classified.userMessage;
 
-    if (classified.errorCode === "QUOTA_EXCEEDED" || classified.errorCode === "RATE_LIMITED") {
+    if (
+      classified.errorCode === "QUOTA_EXCEEDED" ||
+      classified.errorCode === "RATE_LIMITED" ||
+      classified.errorCode === "INVALID_KEY" ||
+      classified.errorCode === "MODEL_NOT_FOUND"
+    ) {
       geminiCooldownUntil = Date.now() + classified.cooldownMs;
       geminiCooldownReason = classified.errorCode;
     }

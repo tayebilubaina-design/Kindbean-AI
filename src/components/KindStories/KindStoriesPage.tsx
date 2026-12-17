@@ -42,6 +42,7 @@ export function KindStoriesPage() {
   );
   const [customStory, setCustomStory] = useState<UnifiedStoryOutput | null>(null);
   const [loadingStory, setLoadingStory] = useState(false);
+  const [storyError, setStoryError] = useState<string | null>(null);
 
   const isPink = theme === "pink-hero";
   const primaryBtn = isPink
@@ -100,10 +101,17 @@ export function KindStoriesPage() {
 
   const handleGenerateStory = async (topic: string) => {
     setLoadingStory(true);
+    setStoryError(null);
     try {
       const story = await kindAIController.generateStory(topic);
       setCustomStory(story);
       logLocalGuestActivity("Kind Stories", `Explored story on ${topic}`, "story_read");
+    } catch (err) {
+      setStoryError(
+        err instanceof Error
+          ? err.message
+          : "Could not generate a bonus story right now. Please try again."
+      );
     } finally {
       setLoadingStory(false);
     }
@@ -306,6 +314,11 @@ export function KindStoriesPage() {
               ))}
             </div>
           </div>
+          {storyError && (
+            <p className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+              {storyError}
+            </p>
+          )}
         </div>
       </section>
     </div>

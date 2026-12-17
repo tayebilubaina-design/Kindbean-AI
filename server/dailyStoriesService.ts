@@ -23,6 +23,7 @@ interface DailyStoriesCacheEntry {
 
 const DAILY_STORY_CACHE = new Map<string, DailyStoriesCacheEntry>();
 let inFlightDailyGeneration: Promise<DailyStoriesCacheEntry> | null = null;
+let dailyRefreshCounter = 0;
 
 function getTodayDateKey(): string {
   return new Date().toISOString().slice(0, 10);
@@ -36,9 +37,8 @@ const DAILY_THEME_ROTATION = [
   ["Spotting Manipulated Posts", "Apologizing Sincerely", "Welcoming Quiet Voices"],
 ];
 
-function buildCuratedDailyFallback(dateKey: string): DailyKindStory[] {
+function buildCuratedDailyFallback(dateKey: string, variationSeed = 0): DailyKindStory[] {
   const dayNum = Number(dateKey.replace(/-/g, "")) || 1;
-  const variant = dayNum % 3;
   const sets: Array<Array<Omit<DailyKindStory, "id" | "dateKey">>> = [
     [
       {
@@ -165,9 +165,10 @@ function buildCuratedDailyFallback(dateKey: string): DailyKindStory[] {
     ],
   ];
 
+  const variant = Math.abs(dayNum + variationSeed) % sets.length;
   return sets[variant].map((s, idx) => ({
     ...s,
-    id: `daily-${dateKey}-${idx + 1}`,
+    id: `daily-${dateKey}-${variationSeed}-${idx + 1}`,
     dateKey,
   }));
 }
@@ -301,7 +302,7 @@ Respond with valid JSON only.`;
     generatedAt: new Date().toISOString(),
     source: "curated-daily",
     modeUsed: "Daily Curated Rotation",
-    stories: buildCuratedDailyFallback(dateKey),
+    stories: buildCuratedDailyFallback(dateKey, variationSeed),
   };
   DAILY_STORY_CACHE.set(dateKey, fallbackEntry);
   return fallbackEntry;
@@ -329,8 +330,8 @@ export async function handleGetDailyStories(_req: Request, res: Response): Promi
 
 export async function handleRefreshDailyStories(_req: Request, res: Response): Promise<void> {
   const dateKey = getTodayDateKey();
-  const seed = Math.floor(Date.now() / 1000) % 100;
-  const entry = await generateDailyStoriesForDate(dateKey, seed);
+  dailyRefreshCounter += 1;
+  const entry = await generateDailyStoriesForDate(dateKey, dailyRefreshCounter);
   res.setHeader("Cache-Control", "no-store");
   res.json({ ok: true, ...entry });
 }

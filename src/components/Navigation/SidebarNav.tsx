@@ -14,6 +14,8 @@ import {
   UserCircle2,
 } from "lucide-react";
 import { useAppSession, type UserPageId } from "../../context/AppSessionContext";
+import blueMascotImg from "../../assets/images/kindbean_mascot_blue_1796389348552.jpg";
+import pinkMascotImg from "../../assets/images/kindbean_mascot_pink_1796389348514.jpg";
 
 const NAV_LINKS: Array<{
   id: UserPageId;
@@ -39,9 +41,7 @@ export function SidebarNav() {
   const [mascotFailed, setMascotFailed] = useState(false);
 
   const isPink = theme === "pink-hero";
-  const mascotSrc = isPink
-    ? "/src/assets/images/kindbean_mascot_pink_1796389348514.jpg"
-    : "/src/assets/images/kindbean_mascot_blue_1796389348552.jpg";
+  const mascotSrc = isPink ? pinkMascotImg : blueMascotImg;
 
   const activeClasses = isPink
     ? "bg-pink-50 text-pink-900 font-semibold border-pink-200"

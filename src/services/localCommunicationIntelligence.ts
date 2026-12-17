@@ -1115,17 +1115,48 @@ async function runWebLLMJsonCall(options: {
   }
 }
 
-function ensureWebLLMReadyOrThrow(): string {
+async function ensureWebLLMReadyOrAutoInit(
+  onProgress?: LocalProgressCallback,
+  signal?: AbortSignal
+): Promise<string> {
+  assertNotAborted(signal);
   const snap = kindBeanAIRouter.getStatus();
-  if (!snap.webgpuAvailable || !snap.webllm.hardware?.webgpuSupported) {
+
+  if (kindBeanAIRouter.webllm.isReady()) {
+    return snap.webllm.selectedModel.displayName;
+  }
+
+  const webgpuApiPresent =
+    snap.webllm.hardware?.webgpuSupported ??
+    (typeof navigator !== "undefined" && "gpu" in navigator);
+
+  if (!webgpuApiPresent) {
     throw new Error(
       `${LOCAL_MODEL_UNAVAILABLE_MESSAGE} (WebGPU is not available on this browser or device.)`
     );
   }
-  if (!kindBeanAIRouter.webllm.isReady()) {
-    throw new Error(LOCAL_MODEL_UNAVAILABLE_MESSAGE);
+
+  // Only auto-initialise if a WebLLM model is ALREADY cached locally on this device
+  // (never silently download hundreds of MB without explicit user consent).
+  const cachedMap = snap.webllm.cachedModels ?? {};
+  const cachedIds = Object.keys(cachedMap).filter((id) => Boolean(cachedMap[id]));
+  const selectedId = snap.webllm.selectedModel.id;
+  const cachedTargetId = cachedMap[selectedId]
+    ? selectedId
+    : cachedIds.length > 0
+    ? cachedIds[0]
+    : null;
+
+  if (cachedTargetId) {
+    onProgress?.("Initialising cached local WebLLM model into GPU memory...", 32);
+    const loaded = await kindBeanAIRouter.loadWebLLM(cachedTargetId);
+    assertNotAborted(signal);
+    if (loaded && kindBeanAIRouter.webllm.isReady()) {
+      return kindBeanAIRouter.getStatus().webllm.selectedModel.displayName;
+    }
   }
-  return snap.webllm.selectedModel.displayName;
+
+  throw new Error(LOCAL_MODEL_UNAVAILABLE_MESSAGE);
 }
 
 function formatNlpHintForPrompt(nlp: LocalNlpSignals): string {
@@ -1179,8 +1210,8 @@ export async function generateLocalInterpretation(
     return buildEmotionSafetyResult(req, safety.category, nlpSignals);
   }
 
-  // Step 3: Verify WebLLM is loaded & ready (ZERO Gemini fallback!)
-  const modelName = ensureWebLLMReadyOrThrow();
+  // Step 3: Verify WebLLM is loaded & ready, or initialise an already-cached local model (ZERO Gemini fallback!)
+  const modelName = await ensureWebLLMReadyOrAutoInit(options?.onProgress, options?.signal);
 
   if (activeInferenceLock) {
     throw new Error("Another local AI analysis is already running. Please wait or press Cancel.");
@@ -1315,8 +1346,8 @@ export async function generateLocalConflictMediation(
     return buildConflictSafetyResult(req, safety.category, nlpOne, nlpTwo);
   }
 
-  // Step 3: Verify WebLLM is loaded & ready (ZERO Gemini fallback!)
-  const modelName = ensureWebLLMReadyOrThrow();
+  // Step 3: Verify WebLLM is loaded & ready, or initialise an already-cached local model (ZERO Gemini fallback!)
+  const modelName = await ensureWebLLMReadyOrAutoInit(options?.onProgress, options?.signal);
 
   if (activeInferenceLock) {
     throw new Error("Another local AI analysis is already running. Please wait or press Cancel.");
@@ -1531,7 +1562,7 @@ export async function generateLocalAlternativeSolutions(
   options?: { signal?: AbortSignal; onProgress?: LocalProgressCallback }
 ): Promise<AlternativeSolutionsResult> {
   assertNotAborted(options?.signal);
-  const modelName = ensureWebLLMReadyOrThrow();
+  const modelName = await ensureWebLLMReadyOrAutoInit(options?.onProgress, options?.signal);
 
   if (activeInferenceLock) {
     throw new Error("Another local AI analysis is already running. Please wait or press Cancel.");

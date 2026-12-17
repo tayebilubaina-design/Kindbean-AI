@@ -1,6 +1,8 @@
 import React, { useState } from "react";
 import { Lock, LogOut, Palette, ShieldCheck, SlidersHorizontal, UserCheck } from "lucide-react";
 import { useAppSession } from "../../context/AppSessionContext";
+import blueMascotImg from "../../assets/images/kindbean_mascot_blue_1796389348552.jpg";
+import pinkMascotImg from "../../assets/images/kindbean_mascot_pink_1796389348514.jpg";
 
 interface ProfilePageProps {
   onOpenAdminRoute: () => void;
@@ -24,6 +26,8 @@ export function ProfilePage({ onOpenAdminRoute }: ProfilePageProps) {
   const [password, setPassword] = useState("");
   const [authError, setAuthError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [blueImgFailed, setBlueImgFailed] = useState(false);
+  const [pinkImgFailed, setPinkImgFailed] = useState(false);
 
   const isPink = theme === "pink-hero";
   const primaryBtn = isPink
@@ -205,12 +209,19 @@ export function ProfilePage({ onOpenAdminRoute }: ProfilePageProps) {
                   : "border-slate-200 bg-white hover:bg-slate-50"
               }`}
             >
-              <img
-                src="/src/assets/images/kindbean_mascot_blue_1796389348552.jpg"
-                alt="Blue Hero KindBean"
-                referrerPolicy="no-referrer"
-                className="h-12 w-12 rounded-xl border border-slate-200 object-cover"
-              />
+              {!blueImgFailed ? (
+                <img
+                  src={blueMascotImg}
+                  alt="Blue Hero KindBean"
+                  referrerPolicy="no-referrer"
+                  onError={() => setBlueImgFailed(true)}
+                  className="h-12 w-12 rounded-xl border border-slate-200 object-cover"
+                />
+              ) : (
+                <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-sky-600 font-display text-sm font-bold text-white">
+                  KB
+                </div>
+              )}
               <div>
                 <div className="font-display text-sm font-bold text-slate-900">Blue Hero</div>
                 <div className="text-xs text-slate-500">Calm sky-blue &amp; white</div>
@@ -226,12 +237,19 @@ export function ProfilePage({ onOpenAdminRoute }: ProfilePageProps) {
                   : "border-slate-200 bg-white hover:bg-slate-50"
               }`}
             >
-              <img
-                src="/src/assets/images/kindbean_mascot_pink_1796389348514.jpg"
-                alt="Pink Hero KindBean"
-                referrerPolicy="no-referrer"
-                className="h-12 w-12 rounded-xl border border-slate-200 object-cover"
-              />
+              {!pinkImgFailed ? (
+                <img
+                  src={pinkMascotImg}
+                  alt="Pink Hero KindBean"
+                  referrerPolicy="no-referrer"
+                  onError={() => setPinkImgFailed(true)}
+                  className="h-12 w-12 rounded-xl border border-slate-200 object-cover"
+                />
+              ) : (
+                <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-pink-600 font-display text-sm font-bold text-white">
+                  KB
+                </div>
+              )}
               <div>
                 <div className="font-display text-sm font-bold text-slate-900">Pink Hero</div>
                 <div className="text-xs text-slate-500">Warm rose-pink &amp; white</div>
