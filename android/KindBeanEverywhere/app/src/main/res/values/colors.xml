@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- KindBean Official Brand Palette -->
+    <color name="kindbean_sky_bg">#DFF7FA</color>
+    <color name="kindbean_teal_primary">#13A89E</color>
+    <color name="kindbean_teal_dark">#0E837B</color>
+    <color name="kindbean_mint_surface">#EDFFFB</color>
+    <color name="kindbean_slate_text">#5F7180</color>
+    <color name="kindbean_ink">#1B2A35</color>
+    <color name="kindbean_white">#FFFFFF</color>
+
+    <!-- Blue & Pink Hero Accents -->
+    <color name="kindbean_pink_accent">#E85D9C</color>
+    <color name="kindbean_pink_soft">#FCE7F3</color>
+    <color name="kindbean_blue_accent">#1E88E5</color>
+    <color name="kindbean_error">#D93848</color>
+    <color name="kindbean_warning_bg">#FFF7E6</color>
+    <color name="kindbean_warning_text">#8A5300</color>
+</resources>

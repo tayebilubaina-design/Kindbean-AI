@@ -7,7 +7,9 @@ import {
   FileCheck2,
   Home,
   MessageCircleHeart,
+  Scale,
   SearchCheck,
+  SlidersHorizontal,
   Sparkles,
   UserCircle2,
 } from "lucide-react";
@@ -22,6 +24,8 @@ const NAV_LINKS: Array<{
   { id: "verify-earn", label: "Verify & Earn", icon: BadgeCheck },
   { id: "kindscan", label: "KindScan", icon: SearchCheck },
   { id: "empathybot", label: "EmpathyBot", icon: MessageCircleHeart },
+  { id: "emotion-tone", label: "Emotion & Tone Intelligence", icon: SlidersHorizontal },
+  { id: "conflict-mediator", label: "AI Conflict Mediator", icon: Scale },
   { id: "truthcheck", label: "TruthCheck", icon: FileCheck2 },
   { id: "kindness-lab", label: "Kindness Lab", icon: Sparkles },
   { id: "kind-stories", label: "Kind Stories", icon: BookOpen },

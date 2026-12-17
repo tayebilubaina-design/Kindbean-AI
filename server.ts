@@ -47,6 +47,16 @@ import {
   listUserDeeds,
   submitDeedWithAtomicReward,
 } from "./server/deedService.ts";
+import { handleMobileTransform } from "./server/mobileTransformService.ts";
+import {
+  handleAlternativeSolutions,
+  handleConflictMediation,
+  handleEmotionToneAnalysis,
+} from "./server/communicationIntelligenceService.ts";
+import {
+  handleGetDailyStories,
+  handleRefreshDailyStories,
+} from "./server/dailyStoriesService.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1284,6 +1294,30 @@ async function startServer() {
 
   app.post("/api/gemini/chat", aiLimiter, (req: Request, res: Response) => {
     void executeCentralAI(req, res);
+  });
+
+  app.post("/api/mobile/transform", aiLimiter, (req: Request, res: Response) => {
+    void handleMobileTransform(req, res);
+  });
+
+  app.post("/api/intelligence/emotion-tone", aiLimiter, (req: Request, res: Response) => {
+    void handleEmotionToneAnalysis(req, res);
+  });
+
+  app.post("/api/mediation/analyze", aiLimiter, (req: Request, res: Response) => {
+    void handleConflictMediation(req, res);
+  });
+
+  app.post("/api/mediation/alternatives", aiLimiter, (req: Request, res: Response) => {
+    void handleAlternativeSolutions(req, res);
+  });
+
+  app.get("/api/stories/daily", aiLimiter, (req: Request, res: Response) => {
+    void handleGetDailyStories(req, res);
+  });
+
+  app.post("/api/stories/daily/refresh", aiLimiter, (req: Request, res: Response) => {
+    void handleRefreshDailyStories(req, res);
   });
 
   // Ensure unmatched or errored API calls return JSON instead of HTML

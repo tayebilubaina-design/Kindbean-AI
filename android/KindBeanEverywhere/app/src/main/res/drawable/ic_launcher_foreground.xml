@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Cute KindBean sprout & smiling bean vector emblem -->
+    <path
+        android:fillColor="#13A89E"
+        android:pathData="M54,28 C67,28 77,39 77,54 C77,70 67,82 54,82 C41,82 31,70 31,54 C31,39 41,28 54,28 Z" />
+    <path
+        android:fillColor="#EDFFFB"
+        android:pathData="M46,48 A3,3 0 1,1 46,54 A3,3 0 1,1 46,48 Z" />
+    <path
+        android:fillColor="#EDFFFB"
+        android:pathData="M62,48 A3,3 0 1,1 62,54 A3,3 0 1,1 62,48 Z" />
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M45,62 Q54,70 63,62" />
+    <path
+        android:fillColor="#E85D9C"
+        android:pathData="M54,28 C54,20 62,15 69,18 C65,25 60,28 54,28 Z" />
+    <path
+        android:fillColor="#13A89E"
+        android:pathData="M54,28 C54,21 46,16 39,19 C43,25 48,28 54,28 Z" />
+</vector>

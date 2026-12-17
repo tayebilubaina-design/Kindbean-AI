@@ -36,7 +36,7 @@ export function AIControlCentrePage() {
   const [testResult, setTestResult] = useState<ProviderTestResult | null>(null);
 
   useEffect(() => {
-    void kindBeanAIRouter.refreshWebLLMHardware(true);
+    void kindBeanAIRouter.refreshWebLLMHardware(true, false);
   }, []);
 
   useEffect(() => {
@@ -715,7 +715,7 @@ export function AIControlCentrePage() {
           )}
           <button
             type="button"
-            onClick={() => void kindBeanAIRouter.refreshWebLLMHardware(true)}
+            onClick={() => void kindBeanAIRouter.refreshWebLLMHardware(true, true)}
             className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
           >
             <RefreshCw className="h-3.5 w-3.5" />

@@ -120,6 +120,11 @@ export class WebLLMProvider {
   private hasExplicitSelection = false;
   private userPickedModelThisSession = false;
   private hardware: HardwareReport | null = null;
+  private lastKnownGoodHardware: HardwareReport | null = null;
+  private hardwareCheckInFlight: Promise<HardwareReport> | null = null;
+  private lastHardwareCheckAt = 0;
+  private lastProgressEmitPct = -1;
+  private lastProgressEmitState: ModelLifecycleState | null = null;
   private error: string | null = null;
   private cachedModels: Record<string, boolean> = {};
   private cacheScanned = false;
@@ -282,40 +287,114 @@ export class WebLLMProvider {
     }
   }
 
-  async checkHardwareAndCache(includeCacheScan = false): Promise<HardwareReport> {
-    const hw = await runHardwareCompatibilityCheck();
-    this.hardware = hw;
-    if (!this.engine && !this.initPromise) {
-      if (!this.hasExplicitSelection) {
-        this.selectedModel = recommendWebLLMModel(hw);
+  async checkHardwareAndCache(
+    includeCacheScan = false,
+    force = false
+  ): Promise<HardwareReport> {
+    const now = Date.now();
+    // Reuse fresh hardware report (45s TTL) unless explicitly forced, avoiding repeated
+    // navigator.gpu.requestAdapter() calls that cause transient null flapping under load.
+    if (
+      !force &&
+      this.hardware &&
+      now - this.lastHardwareCheckAt < 45_000 &&
+      (!includeCacheScan || this.cacheScanned)
+    ) {
+      return this.hardware;
+    }
+
+    // Deduplicate concurrent hardware checks
+    if (this.hardwareCheckInFlight) {
+      const shared = await this.hardwareCheckInFlight;
+      if (includeCacheScan && !this.cacheScanned && (shared.adapterAvailable || shared.cacheApiSupported)) {
+        this.cachedModels = await checkCachedWebLLMModels(shared.shaderF16Supported);
+        this.cacheScanned = true;
+        this.adoptCachedModelIfAvailable();
+        this.refreshIdleSummary();
+        this.emitState();
       }
-      if (hw.compatibilityLevel === "incompatible") {
-        this.status = "UNAVAILABLE";
-        this.lifecycleState = hw.webgpuSupported ? "Unavailable" : "Not installed";
-        this.detail = hw.headline || (hw.webgpuSupported
-          ? "Device does not have a usable WebGPU graphics adapter."
-          : "WebGPU is not supported/installed on this browser.");
-        this.error = hw.errorReason ?? "Device does not support WebLLM.";
-      } else if (this.status === "UNAVAILABLE") {
-        this.status = "BASIC MODE";
-        this.lifecycleState = "Not downloaded";
-        this.error = null;
+      return shared;
+    }
+
+    const runCheck = async (): Promise<HardwareReport> => {
+      // Never disturb an active or initializing WebGPU engine with a fresh requestAdapter() probe
+      let hw: HardwareReport;
+      if ((this.engine || this.initPromise) && this.lastKnownGoodHardware) {
+        hw = { ...this.lastKnownGoodHardware, checkedAt: new Date().toISOString() };
+      } else {
+        const probed = await runHardwareCompatibilityCheck();
+        if (probed.adapterAvailable) {
+          this.lastKnownGoodHardware = probed;
+          hw = probed;
+        } else if (
+          !force &&
+          probed.webgpuSupported &&
+          this.lastKnownGoodHardware?.adapterAvailable
+        ) {
+          // Transient requestAdapter() === null on a session where WebGPU already succeeded:
+          // preserve lastKnownGoodHardware instead of flapping WebLLM into UNAVAILABLE!
+          hw = { ...this.lastKnownGoodHardware, checkedAt: new Date().toISOString() };
+        } else if (
+          force &&
+          probed.webgpuSupported &&
+          this.lastKnownGoodHardware?.adapterAvailable
+        ) {
+          // Even on explicit recheck, give the browser one extra moment before declaring incompatible
+          await new Promise((resolve) => setTimeout(resolve, 350));
+          const secondProbe = await runHardwareCompatibilityCheck();
+          if (secondProbe.adapterAvailable) {
+            this.lastKnownGoodHardware = secondProbe;
+            hw = secondProbe;
+          } else {
+            hw = { ...this.lastKnownGoodHardware, checkedAt: new Date().toISOString() };
+          }
+        } else {
+          hw = probed;
+        }
+      }
+
+      this.hardware = hw;
+      this.lastHardwareCheckAt = Date.now();
+
+      if (!this.engine && !this.initPromise) {
+        if (!this.hasExplicitSelection) {
+          this.selectedModel = recommendWebLLMModel(hw);
+        }
+        if (hw.compatibilityLevel === "incompatible") {
+          this.status = "UNAVAILABLE";
+          this.lifecycleState = hw.webgpuSupported ? "Unavailable" : "Not installed";
+          this.detail =
+            hw.headline ||
+            (hw.webgpuSupported
+              ? "Device does not have a usable WebGPU graphics adapter."
+              : "WebGPU is not supported/installed on this browser.");
+          this.error = hw.errorReason ?? "Device does not support WebLLM.";
+        } else if (this.status === "UNAVAILABLE") {
+          this.status = "BASIC MODE";
+          this.lifecycleState = "Not downloaded";
+          this.error = null;
+          this.refreshIdleSummary();
+        }
+      }
+
+      if (includeCacheScan && (hw.adapterAvailable || hw.cacheApiSupported)) {
+        this.cachedModels = await checkCachedWebLLMModels(hw.shaderF16Supported);
+        this.cacheScanned = true;
+        this.adoptCachedModelIfAvailable();
         this.refreshIdleSummary();
       }
-    }
-    if (includeCacheScan && (hw.adapterAvailable || hw.cacheApiSupported)) {
-      this.cachedModels = await checkCachedWebLLMModels(hw.shaderF16Supported);
-      this.cacheScanned = true;
-      this.adoptCachedModelIfAvailable();
-      this.refreshIdleSummary();
-    }
-    this.emitState();
-    return hw;
+      this.emitState();
+      return hw;
+    };
+
+    this.hardwareCheckInFlight = runCheck().finally(() => {
+      this.hardwareCheckInFlight = null;
+    });
+    return await this.hardwareCheckInFlight;
   }
 
   async refreshCacheStatus(): Promise<void> {
-    const hw = this.hardware ?? (await runHardwareCompatibilityCheck());
-    this.hardware = hw;
+    const hw = this.hardware ?? (await this.checkHardwareAndCache(false, false));
     if (hw.adapterAvailable || hw.cacheApiSupported) {
       this.cachedModels = await checkCachedWebLLMModels(hw.shaderF16Supported);
       this.cacheScanned = true;
@@ -476,15 +555,25 @@ export class WebLLMProvider {
       if (this.cancelled) return;
       const pct = Math.max(1, Math.min(100, Math.round(report.progress * 100)));
       const lowerReport = report.text.toLowerCase();
-      if (lowerReport.includes("fetch") || lowerReport.includes("download")) {
-        this.lifecycleState =
-          isCached && lowerReport.includes("cache") ? "Initializing" : "Downloading";
-      } else {
-        this.lifecycleState = "Initializing";
-      }
+      const nextLifecycle: ModelLifecycleState =
+        lowerReport.includes("fetch") || lowerReport.includes("download")
+          ? isCached && lowerReport.includes("cache")
+            ? "Initializing"
+            : "Downloading"
+          : "Initializing";
+      this.lifecycleState = nextLifecycle;
       this.progress = pct;
       this.detail = report.text;
-      this.emitState(onUpdate);
+      // Throttle state emissions during rapid download/init callbacks to prevent UI jank
+      if (
+        nextLifecycle !== this.lastProgressEmitState ||
+        pct === 100 ||
+        Math.abs(pct - this.lastProgressEmitPct) >= 2
+      ) {
+        this.lastProgressEmitPct = pct;
+        this.lastProgressEmitState = nextLifecycle;
+        this.emitState(onUpdate);
+      }
     };
 
     const chatOpts = { context_window_size: contextWindow };
@@ -578,10 +667,11 @@ export class WebLLMProvider {
       }
 
       if (!isCached && typeof navigator !== "undefined" && navigator.onLine === false) {
-        this.status = "UNAVAILABLE";
-        this.lifecycleState = "Unavailable";
+        // Offline with uncached weights is a recoverable error, NOT unsupported WebGPU hardware
+        this.status = "ERROR";
+        this.lifecycleState = "Failed";
         this.error = "Internet connection lost: cannot download uncached WebLLM weights while offline.";
-        this.detail = "Offline with no cached WebLLM model.";
+        this.detail = "Offline — reconnect to download WebLLM weights or use Basic Mode.";
         this.emitState(onUpdate);
         return false;
       }

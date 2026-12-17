@@ -20,6 +20,8 @@ export type UserPageId =
   | "verify-earn"
   | "kindscan"
   | "empathybot"
+  | "emotion-tone"
+  | "conflict-mediator"
   | "truthcheck"
   | "kindness-lab"
   | "kind-stories"
@@ -132,7 +134,44 @@ export function AppSessionProvider({ children }: { children: React.ReactNode }) 
   const [recentActivity, setRecentActivity] = useState<ActivityRecord[]>([]);
   const [rewardHistory, setRewardHistory] = useState<RewardRecord[]>([]);
   const [deedHistory, setDeedHistory] = useState<DeedSubmission[]>([]);
-  const [activePage, setActivePage] = useState<UserPageId>("home");
+  const [activePage, setActivePageState] = useState<UserPageId>(() => {
+    if (typeof window !== "undefined") {
+      const p = window.location.pathname.replace(/\/+$/, "");
+      if (p === "/emotion-tone") return "emotion-tone";
+      if (p === "/conflict-mediator") return "conflict-mediator";
+    }
+    return "home";
+  });
+
+  const setActivePage = useCallback((page: UserPageId) => {
+    setActivePageState(page);
+    if (typeof window !== "undefined" && !window.location.pathname.startsWith("/admin")) {
+      const targetPath =
+        page === "emotion-tone"
+          ? "/emotion-tone"
+          : page === "conflict-mediator"
+          ? "/conflict-mediator"
+          : "/";
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState({}, "", targetPath);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const p = window.location.pathname.replace(/\/+$/, "");
+      if (p === "/emotion-tone") {
+        setActivePageState("emotion-tone");
+      } else if (p === "/conflict-mediator") {
+        setActivePageState("conflict-mediator");
+      } else if (p === "" || p === "/") {
+        setActivePageState("home");
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
   const [aiStatus, setAiStatus] = useState<UnifiedAIStatus>(() => kindAIController.getStatus());
 
   useEffect(() => {

@@ -12,6 +12,8 @@ import { RewardsPage } from "./components/Rewards/RewardsPage";
 import { ActivityPage } from "./components/Activity/ActivityPage";
 import { ProfilePage } from "./components/Profile/ProfilePage";
 import { AIControlCentrePage } from "./components/Profile/AIControlCentrePage";
+import { EmotionTonePage } from "./components/EmotionTone/EmotionTonePage";
+import { ConflictMediatorPage } from "./components/ConflictMediator/ConflictMediatorPage";
 
 const AdminLayout = lazy(() =>
   import("./admin/AdminLayout").then((m) => ({ default: m.AdminLayout }))
@@ -65,6 +67,8 @@ function KindBeanRouter() {
           {activePage === "verify-earn" && <VerifyAndEarnPage />}
           {activePage === "kindscan" && <KindScanPage />}
           {activePage === "empathybot" && <EmpathyBotPage />}
+          {activePage === "emotion-tone" && <EmotionTonePage />}
+          {activePage === "conflict-mediator" && <ConflictMediatorPage />}
           {activePage === "truthcheck" && <TruthCheckPage />}
           {activePage === "kindness-lab" && <KindnessLabPage />}
           {activePage === "kind-stories" && <KindStoriesPage />}

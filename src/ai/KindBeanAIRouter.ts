@@ -304,7 +304,7 @@ export class KindBeanAIRouter {
     this.webllm.setOnStateChange(() => this.notify());
 
     await Promise.all([
-      this.webllm.checkHardwareAndCache(true),
+      this.webllm.checkHardwareAndCache(true, false),
       this.transformers.checkBrowserCache(),
       this.gemini.initialize(),
     ]);
@@ -312,10 +312,18 @@ export class KindBeanAIRouter {
 
     if (!this.initialized) {
       this.initialized = true;
-      // If user previously loaded a WebLLM model and its weights remain cached, re-initialize it automatically across page refresh
-      void this.webllm.autoRestoreIfCached(() => this.notify()).then(() => {
-        this.notify();
-      });
+      // Defer background WebLLM GPU warm-up briefly after first paint so initial UI navigation stays snappy
+      if (typeof window !== "undefined") {
+        window.setTimeout(() => {
+          void this.webllm.autoRestoreIfCached(() => this.notify()).then(() => {
+            this.notify();
+          });
+        }, 1200);
+      } else {
+        void this.webllm.autoRestoreIfCached(() => this.notify()).then(() => {
+          this.notify();
+        });
+      }
     }
   }
 
@@ -418,9 +426,70 @@ export class KindBeanAIRouter {
     this.notify();
   }
 
-  async refreshWebLLMHardware(includeCacheScan = true): Promise<void> {
-    await this.webllm.checkHardwareAndCache(includeCacheScan);
+  async refreshWebLLMHardware(includeCacheScan = true, force = false): Promise<void> {
+    await this.webllm.checkHardwareAndCache(includeCacheScan, force);
     this.notify();
+  }
+
+  /**
+   * Avoids stalling interactive features for 30–60s waiting on a cold WebLLM GPU compile.
+   * If WebLLM is already Ready, returns immediately; if currently Loading or explicitly
+   * preferred and cached, waits up to maxWaitMs while letting background init finish cleanly.
+   */
+  private async waitBrieflyForWebLLMIfActive(maxWaitMs = 6000): Promise<boolean> {
+    if (this.webllm.isReady()) return true;
+    const state = this.webllm.getState();
+    const shouldKickoff =
+      state.status === "LOADING" ||
+      (state.downloadStatus === "Cached" &&
+        state.status !== "ERROR" &&
+        state.status !== "UNAVAILABLE");
+    if (!shouldKickoff) return false;
+
+    const initTask = this.webllm.ensureReadyIfCachedOrLoading(() => this.notify());
+    // When user explicitly selected WebLLM, allow a slightly longer wait for cached init
+    const budget = this.preferredProvider === "webllm" ? Math.max(maxWaitMs, 12_000) : maxWaitMs;
+    const outcome = await Promise.race([
+      initTask,
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), budget)),
+    ]);
+    return outcome && this.webllm.isReady();
+  }
+
+  /**
+   * Ensures Verify & Earn's corrected sentence genuinely rewrites the negative input
+   * rather than prepending a few polite words to the original harsh phrasing.
+   */
+  private pickCleanCorrectedSentence(
+    original: string,
+    candidate: string | null | undefined,
+    fallback: string | null | undefined,
+    triggeredTerms: string[]
+  ): string {
+    const safeFallback =
+      (fallback && fallback.trim()) ||
+      "I'd like to share how I feel calmly and respectfully so we can work things out together.";
+    if (!candidate || !candidate.trim()) return safeFallback;
+
+    const cleanCand = candidate.trim();
+    const origLower = original.trim().toLowerCase().replace(/[.!?]+$/g, "");
+    const candLower = cleanCand.toLowerCase();
+
+    // Reject if candidate merely wraps or repeats almost the exact original hostile sentence
+    if (origLower.length >= 12 && candLower.includes(origLower)) {
+      return safeFallback;
+    }
+    // Reject if any flagged harsh/insult word survived into the rewrite
+    const stillHasTriggered = triggeredTerms.some((term) => {
+      if (!term || term === "too short" || term.length < 3) return false;
+      const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      return new RegExp(`\\b${escaped}\\b`, "i").test(candLower);
+    });
+    if (stillHasTriggered) {
+      return safeFallback;
+    }
+
+    return cleanCand;
   }
 
   private formatGeminiUnavailableReason(): {
@@ -1234,10 +1303,12 @@ export class KindBeanAIRouter {
 
       if (typeof parsed?.isPositive === "boolean" && parsed?.explanation) {
         const finalPositive = baselineNoAi.triggeredTerms.length > 0 ? false : parsed.isPositive;
-        const correctedRaw =
-          typeof parsed.correctedSentence === "string" && parsed.correctedSentence.trim().length > 0
-            ? parsed.correctedSentence.trim()
-            : baselineNoAi.correctedSentence;
+        const correctedClean = this.pickCleanCorrectedSentence(
+          message,
+          parsed.correctedSentence,
+          baselineNoAi.correctedSentence,
+          baselineNoAi.triggeredTerms
+        );
 
         this.lastRouterNotice = null;
         this.notify();
@@ -1251,10 +1322,7 @@ export class KindBeanAIRouter {
           ).text,
           correctedSentence: finalPositive
             ? null
-            : KindSafetyEngine.filterOutput(
-                correctedRaw ??
-                  "I'd like to share how I feel respectfully so we can work things out."
-              ).text,
+            : KindSafetyEngine.filterOutput(correctedClean).text,
           tip: KindSafetyEngine.filterOutput(parsed.tip ?? baselineNoAi.tip).text,
           providerKey: "gemini",
           modeUsed: "Google Gemini (Primary)",
@@ -1312,11 +1380,12 @@ export class KindBeanAIRouter {
 
         if (typeof parsed?.isPositive === "boolean" && parsed?.explanation) {
           const finalPositive = baseline.triggeredTerms.length > 0 ? false : parsed.isPositive;
-          const correctedRaw =
-            typeof parsed.correctedSentence === "string" &&
-            parsed.correctedSentence.trim().length > 0
-              ? parsed.correctedSentence.trim()
-              : baseline.correctedSentence;
+          const correctedClean = this.pickCleanCorrectedSentence(
+            message,
+            parsed.correctedSentence,
+            baseline.correctedSentence,
+            baseline.triggeredTerms
+          );
 
           const notice = this.buildFallbackExplanation(geminiReason, "webllm", true);
           this.lastRouterNotice = notice ?? null;
@@ -1332,10 +1401,7 @@ export class KindBeanAIRouter {
             ).text,
             correctedSentence: finalPositive
               ? null
-              : KindSafetyEngine.filterOutput(
-                  correctedRaw ??
-                    "I'd like to share how I feel respectfully so we can work things out."
-                ).text,
+              : KindSafetyEngine.filterOutput(correctedClean).text,
             tip: KindSafetyEngine.filterOutput(parsed.tip ?? baseline.tip).text,
             sentimentSignal,
             providerKey: "webllm",
@@ -1379,10 +1445,12 @@ export class KindBeanAIRouter {
 
       if (typeof parsed?.isPositive === "boolean" && parsed?.explanation) {
         const finalPositive = baselineNoAi.triggeredTerms.length > 0 ? false : parsed.isPositive;
-        const correctedRaw =
-          typeof parsed.correctedSentence === "string" && parsed.correctedSentence.trim().length > 0
-            ? parsed.correctedSentence.trim()
-            : baselineNoAi.correctedSentence;
+        const correctedClean = this.pickCleanCorrectedSentence(
+          message,
+          parsed.correctedSentence,
+          baselineNoAi.correctedSentence,
+          baselineNoAi.triggeredTerms
+        );
 
         const notice =
           this.preferredProvider === "transformers"
@@ -1401,10 +1469,7 @@ export class KindBeanAIRouter {
           ).text,
           correctedSentence: finalPositive
             ? null
-            : KindSafetyEngine.filterOutput(
-                correctedRaw ??
-                  "I'd like to share how I feel respectfully so we can work things out."
-              ).text,
+            : KindSafetyEngine.filterOutput(correctedClean).text,
           tip: KindSafetyEngine.filterOutput(parsed.tip ?? baselineNoAi.tip).text,
           providerKey: "gemini",
           modeUsed: "Google Gemini (Fallback)",
@@ -1516,7 +1581,7 @@ export class KindBeanAIRouter {
       !(this.preferredProvider === "transformers" && !this.autoSwitchEnabled);
 
     if (webllmAllowed && !this.webllm.isReady()) {
-      await this.webllm.ensureReadyIfCachedOrLoading(() => this.notify());
+      await this.waitBrieflyForWebLLMIfActive(5000);
     }
     const wState = this.webllm.getState();
 
@@ -1758,7 +1823,7 @@ export class KindBeanAIRouter {
     // 2. Advanced Local AI Backup: WebLLM (never Transformers.js for chat!)
     let webllmReason: string | null = null;
     if (order.tryWebLLM && !this.webllm.isReady()) {
-      await this.webllm.ensureReadyIfCachedOrLoading(() => this.notify());
+      await this.waitBrieflyForWebLLMIfActive(6000);
     }
     if (order.tryWebLLM && this.webllm.isReady()) {
       try {
@@ -1993,7 +2058,9 @@ export class KindBeanAIRouter {
         isTimeSensitive: Boolean(payload.isTimeSensitive),
         searchServiceUnavailable: Boolean(payload.searchServiceUnavailable),
         providerKey: "basic",
-        modeUsed: sources.some((s) => s.originProvider === "google_fact_check")
+        modeUsed: sources.some((s) => s.originProvider === "verified_dataset")
+          ? "KindBean Verified Authoritative Dataset"
+          : sources.some((s) => s.originProvider === "google_fact_check")
           ? "Live Web & Google Fact Check Evidence"
           : "Live Authoritative Web Search Evidence",
         fallbackNotice,
@@ -2079,7 +2146,7 @@ export class KindBeanAIRouter {
     // 2. WebLLM local generative backup
     let webllmReason: string | null = null;
     if (order.tryWebLLM && !this.webllm.isReady()) {
-      await this.webllm.ensureReadyIfCachedOrLoading(() => this.notify());
+      await this.waitBrieflyForWebLLMIfActive(5000);
     }
     if (order.tryWebLLM && this.webllm.isReady()) {
       try {

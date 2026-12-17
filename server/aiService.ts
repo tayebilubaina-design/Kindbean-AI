@@ -12,6 +12,8 @@ export type AIFeatureId =
   | "empathybot"
   | "secret_friends"
   | "kind_stories"
+  | "emotion_tone"
+  | "conflict_mediator"
   | "custom";
 
 export type AIServerErrorCode =
@@ -183,6 +185,22 @@ Strict rules:
     systemInstruction: `You are KindBean's Kind Stories writer for Grade 8 students.
 Write a short, engaging, realistic 3-paragraph story about digital kindness, empathy, standing up safely for a peer, or verifying rumors online.
 Include 1 reflection question at the end. Keep language warm, age-appropriate, and free of violence or humiliation.`,
+  },
+  emotion_tone: {
+    id: "emotion_tone",
+    label: "Emotion & Tone Intelligence",
+    taskKind: "generation",
+    jsonMode: true,
+    systemInstruction:
+      "You are KindBean Emotion & Tone Intelligence. Return strictly valid JSON analysing emotional nuance, recipient perception, risks, and meaning-preserving rewrites.",
+  },
+  conflict_mediator: {
+    id: "conflict_mediator",
+    label: "AI Conflict Mediator",
+    taskKind: "generation",
+    jsonMode: true,
+    systemInstruction:
+      "You are KindBean AI Conflict Mediator. Return strictly valid JSON providing strictly neutral, balanced two-perspective mediation and practical resolutions.",
   },
   custom: {
     id: "custom",
@@ -808,3 +826,169 @@ export async function executeCentralAI(req: Request, res: Response): Promise<voi
     }
   }
 }
+
+export interface CentralGeminiDirectResult {
+  ok: boolean;
+  text: string;
+  model: string;
+  safetyFiltered: boolean;
+  errorCode?: AIServerErrorCode;
+  errorCategory?: AIErrorCategory;
+  errorMessage?: string;
+}
+
+/**
+ * Shared server-side single-prompt Gemini execution used by mobile endpoints.
+ * Reuses the exact same API key, cooldown state, safety output check, and
+ * privacy-safe telemetry (never logs user message content).
+ */
+export async function runCentralGeminiDirect(options: {
+  feature: AIFeatureId;
+  systemInstruction: string;
+  userPrompt: string;
+  jsonMode?: boolean;
+}): Promise<CentralGeminiDirectResult> {
+  const t0 = Date.now();
+  const apiKey = getConfiguredApiKey();
+  if (!apiKey) {
+    lastGeminiErrorCategory = "not_configured";
+    lastGeminiErrorMessage = "Gemini API is not configured on this server.";
+    recordAIMetric({
+      category: "ai_failure",
+      feature: options.feature,
+      provider: "gemini",
+      latencyMs: Date.now() - t0,
+      success: false,
+      errorCategory: "not_configured",
+    });
+    return {
+      ok: false,
+      text: "",
+      model: GEMINI_MODEL,
+      safetyFiltered: false,
+      errorCode: "NOT_CONFIGURED",
+      errorCategory: "not_configured",
+      errorMessage: "Gemini API is not configured on the server.",
+    };
+  }
+
+  const now = Date.now();
+  if (geminiCooldownUntil > now) {
+    const retryAfterSec = Math.ceil((geminiCooldownUntil - now) / 1000);
+    const reason = geminiCooldownReason ?? "QUOTA_EXCEEDED";
+    const errCat: AIErrorCategory = reason === "RATE_LIMITED" ? "rate_limited" : "quota_exceeded";
+    recordAIMetric({
+      category: "ai_failure",
+      feature: options.feature,
+      provider: "gemini",
+      latencyMs: Date.now() - t0,
+      success: false,
+      errorCategory: errCat,
+    });
+    return {
+      ok: false,
+      text: "",
+      model: GEMINI_MODEL,
+      safetyFiltered: false,
+      errorCode: reason,
+      errorCategory: errCat,
+      errorMessage:
+        reason === "RATE_LIMITED"
+          ? `Gemini rate limit pause active (${retryAfterSec}s remaining).`
+          : `Gemini quota exhausted (${retryAfterSec}s cooldown active).`,
+    };
+  }
+
+  const ai = createGeminiClient(apiKey);
+  const jsonMode = Boolean(options.jsonMode);
+
+  try {
+    const response = await ai.models.generateContent({
+      model: GEMINI_MODEL,
+      contents: [{ role: "user", parts: [{ text: options.userPrompt.slice(0, 6000) }] }],
+      config: {
+        systemInstruction: options.systemInstruction,
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        ...(jsonMode ? { responseMimeType: "application/json" } : {}),
+      },
+    });
+
+    const latencyMs = Date.now() - t0;
+    const rawText = response.text ?? "";
+    const checked = runServerResponsibleOutputCheck(rawText, jsonMode);
+
+    if (!checked.valid) {
+      lastGeminiErrorCategory = "unexpected_response";
+      lastGeminiErrorMessage = "Gemini returned an empty or unexpected response.";
+      recordAIMetric({
+        category: "ai_failure",
+        feature: options.feature,
+        provider: "gemini",
+        latencyMs,
+        success: false,
+        errorCategory: "unexpected_response",
+      });
+      return {
+        ok: false,
+        text: "",
+        model: GEMINI_MODEL,
+        safetyFiltered: false,
+        errorCode: "UNEXPECTED_RESPONSE",
+        errorCategory: "unexpected_response",
+        errorMessage: "Gemini returned an empty or invalid response.",
+      };
+    }
+
+    lastGeminiErrorCategory = null;
+    lastGeminiErrorMessage = null;
+    recordAIMetric({
+      category: "ai_request",
+      feature: options.feature,
+      provider: "gemini",
+      latencyMs,
+      success: true,
+    });
+    return {
+      ok: true,
+      text: checked.text,
+      model: GEMINI_MODEL,
+      safetyFiltered: checked.safetyFiltered,
+    };
+  } catch (err: unknown) {
+    const classified = classifyGeminiError(err);
+    // Log only error category/code — never log user message text
+    writeSystemLog(
+      "error",
+      "kindbean-mobile-ai",
+      `[${options.feature}/${classified.errorCode}] ${classified.errorCategory}`
+    );
+
+    lastGeminiErrorCategory = classified.errorCategory;
+    lastGeminiErrorMessage = classified.userMessage;
+
+    if (classified.errorCode === "QUOTA_EXCEEDED" || classified.errorCode === "RATE_LIMITED") {
+      geminiCooldownUntil = Date.now() + classified.cooldownMs;
+      geminiCooldownReason = classified.errorCode;
+    }
+
+    recordAIMetric({
+      category: "ai_failure",
+      feature: options.feature,
+      provider: "gemini",
+      latencyMs: Date.now() - t0,
+      success: false,
+      errorCategory: classified.errorCategory,
+    });
+
+    return {
+      ok: false,
+      text: "",
+      model: GEMINI_MODEL,
+      safetyFiltered: false,
+      errorCode: classified.errorCode,
+      errorCategory: classified.errorCategory,
+      errorMessage: classified.userMessage,
+    };
+  }
+}
+

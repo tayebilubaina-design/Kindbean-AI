@@ -9,7 +9,9 @@ import {
   CheckCircle2,
   FileCheck2,
   MessageCircleHeart,
+  Scale,
   SearchCheck,
+  SlidersHorizontal,
   Sparkles,
 } from "lucide-react";
 import { useAppSession } from "../../context/AppSessionContext";
@@ -131,6 +133,20 @@ export function HomeDashboard() {
       target: "empathybot" as const,
     },
     {
+      title: "Emotion & Tone Intelligence",
+      description: "Understand the emotions, tone, and recipient impact behind your words before you send them.",
+      buttonLabel: "Analyse Message Tone",
+      icon: SlidersHorizontal,
+      target: "emotion-tone" as const,
+    },
+    {
+      title: "AI Conflict Mediator",
+      description: "Two perspectives, one understanding — uncover common ground and fair ways forward.",
+      buttonLabel: "Open Conflict Mediator",
+      icon: Scale,
+      target: "conflict-mediator" as const,
+    },
+    {
       title: "TruthCheck",
       description: "Think before you share. Separate facts, opinions, and missing proof.",
       buttonLabel: "Check a Claim",
@@ -165,7 +181,7 @@ export function HomeDashboard() {
       {/* Flagship Main Feature at the very top of the dashboard */}
       <KindnessLabStudio variant="flagship" />
 
-      {/* Seven Additional KindBean Features Organized Below */}
+      {/* Additional KindBean Features Organized Below */}
       <section aria-label="More KindBean tools and features" className="space-y-4">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <div>
@@ -173,7 +189,7 @@ export function HomeDashboard() {
               Explore More KindBean Tools
             </h2>
             <p className="text-xs text-slate-600">
-              All seven companion tools for tone awareness, empathy, fact-checking, stories, and rewards.
+              All companion tools for tone intelligence, conflict mediation, empathy, fact-checking, stories, and rewards.
             </p>
           </div>
           <button

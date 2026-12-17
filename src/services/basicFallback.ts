@@ -14,7 +14,7 @@ export interface BasicVerifyResult {
 }
 
 const NEGATIVE_WORD_REGEX =
-  /\b(hate|stupid|dumb|idiot|loser|ugly|shut\s+up|worthless|useless|trash|garbage|pathetic|annoying|weirdo|freak|moron|jerk|terrible|horrible|awful|worst|suck|sucks|lazy|liar|fake|crybaby|get\s+lost|go\s+away|nobody\s+likes|nobody\s+cares|nobody\s+asked|don't\s+talk\s+to\s+me|do\s+not\s+talk\s+to\s+me|ruin|ruined|ruining|waste\s+of\s+time|bad\s+at|failure|quit|not\s+invited|can't\s+sit|cannot\s+sit|kick\s+you|mute\s+you|boring|meanie|selfish|toxic|cringe|dislike|mean\s+to|stop\s+bothering|leave\s+me\s+alone|never\s+help|always\s+mess|mess\s+up|messed\s+up|screw\s+up|fool|shut\s+your)\b/gi;
+  /\b(hate|stupid|dumb|idiot|loser|ugly|shut\s+up|worthless|useless|trash|garbage|pathetic|annoying|weirdo|freak|moron|jerk|terrible|horrible|awful|worst|suck|sucks|lazy|liar|lied|lying|betrayed|broke\s+your\s+promise|fake|crybaby|get\s+lost|go\s+away|nobody\s+likes|nobody\s+cares|nobody\s+asked|don't\s+talk\s+to\s+me|do\s+not\s+talk\s+to\s+me|ruin|ruined|ruining|waste\s+of\s+time|bad\s+at|failure|quit|not\s+invited|can't\s+sit|cannot\s+sit|kick\s+you|mute\s+you|boring|meanie|selfish|toxic|cringe|dislike|rude|disrespectful|cruel|nasty|mean\s+to|stop\s+bothering|leave\s+me\s+alone|never\s+help|always\s+mess|mess\s+up|messed\s+up|screw\s+up|fool|shut\s+your)\b/gi;
 
 const BLAMING_PATTERN_REGEX =
   /\b(you\s+(never|always|can't\s+do|cannot\s+do|don't\s+care|do\s+not\s+care|are\s+so\s+(bad|annoying|lazy|slow|mean|rude|dumb|stupid|useless|awful|terrible|worst))|i\s+(hate|can't\s+stand|cannot\s+stand|despise|dislike)\s+(you|this|everyone|them|him|her))\b/i;
@@ -652,49 +652,58 @@ export function runBasicVerifyAndEarn(
     };
   }
 
-  // Generate a tailored positive correction for this specific negative sentence
+  // Generate a natural, genuinely positive rewrite tailored to the sentence's intent
   const bucket = detectContextBucket(lower);
-  const { softenedClause } = rewriteDraftClause(cleaned);
-  const topicExtract = extractCleanTopic(cleaned);
-  const focusWords = topicExtract
-    .replace(/^(i|you|we|they|he|she|it|this|that)\s+/i, "")
-    .split(/\s+/)
-    .slice(0, 9)
-    .join(" ");
+  const projectNounMatch = lower.match(
+    /\b(presentation|slides|poster|project|homework|assignment|essay|report|science\s+project|group\s+work)\b/
+  );
+  const projectNoun = projectNounMatch ? projectNounMatch[1] : null;
 
   let correctedSentence: string;
   if (bucket === "project") {
-    correctedSentence =
-      focusWords.length >= 4
-        ? `I'm worried about ${focusWords}—could we split the remaining tasks so we finish smoothly together?`
-        : "I'm feeling stressed about our project deadline. Could we divide the remaining tasks so everyone can contribute?";
+    correctedSentence = /\b(boring|terrible|horrible|awful|worst|trash|garbage|suck|sucks|bad)\b/.test(lower)
+      ? projectNoun
+        ? `I think we could make the ${projectNoun} even stronger with a few creative updates—would you like to brainstorm improvements together?`
+        : "I think we could make this project even stronger with a few creative updates—would you like to brainstorm together?"
+      : projectNoun
+      ? `I'm feeling a bit stressed about our ${projectNoun}—could we divide the remaining tasks so we finish smoothly together?`
+      : "I'm feeling stressed about our project deadline—could we divide the remaining tasks so everyone can contribute?";
   } else if (bucket === "gaming") {
     correctedSentence =
       "That was a tough round—let's encourage each other and try a new strategy together next match!";
   } else if (bucket === "exclusion") {
     correctedSentence =
       "Let's make sure everyone feels respected here; if I need a quiet break, I can let you know kindly.";
+  } else if (/\b(liar|lied|lying|trust|promise|broke|betrayed)\b/.test(lower)) {
+    correctedSentence =
+      "Honesty is really important to me, and I felt hurt by what happened. Could we talk openly to rebuild trust?";
+  } else if (/\b(ignore|ignoring|ignored|reply|respond|ghost|text\s+back)\b/.test(lower)) {
+    correctedSentence =
+      "I noticed we haven't connected lately and wanted to check if everything is okay—let's catch up when you have a moment.";
   } else if (bucket === "quiet") {
     correctedSentence =
       "I need a few quiet minutes to focus right now—let's talk calmly once we're both ready.";
-  } else if (/\b(hate|dislike)\b/.test(lower) && /\byou\b/.test(lower)) {
+  } else if (/\b(hate|dislike|can't\s+stand)\b/.test(lower) && /\byou\b/.test(lower)) {
     correctedSentence =
       "I'm really upset about what happened between us, and I'd like to talk it through respectfully.";
-  } else if (/\b(stupid|dumb|idiot|loser|worthless|useless|ugly|pathetic|moron|jerk|bad\s+at)\b/.test(lower)) {
+  } else if (/\b(late|wait|waiting|never\s+on\s+time|missed)\b/.test(lower)) {
     correctedSentence =
-      focusWords.length >= 5 && !/\b(you\s+are|you're)\s*$/i.test(focusWords)
-        ? `I see things differently about ${focusWords}—let's look at how we can improve it together.`
-        : "I felt frustrated just now, and I want to talk about how we can solve this respectfully together.";
-  } else if (/\b(trash|garbage|worst|terrible|horrible|awful|suck|sucks)\b/.test(lower)) {
+      "I felt worried while waiting—could we check in ahead of time if plans are running behind?";
+  } else if (/\b(annoying|irritating|bother|leave\s+me\s+alone|go\s+away)\b/.test(lower)) {
     correctedSentence =
-      focusWords.length >= 4
-        ? `I think ${focusWords} could work much better with a few changes—want to brainstorm ideas together?`
-        : "I think we can make this even better if we brainstorm a few positive changes together.";
-  } else if (softenedClause && softenedClause.toLowerCase() !== cleaned.toLowerCase()) {
-    correctedSentence = `Hey, I felt upset earlier—${softenedClause.charAt(0).toLowerCase() + softenedClause.slice(1)}`;
+      "I'm feeling a bit overwhelmed right now and need a little space—thank you for understanding.";
+  } else if (/\b(stupid|dumb|idiot|loser|worthless|useless|ugly|pathetic|moron|jerk|fool|bad\s+at)\b/.test(lower)) {
+    correctedSentence =
+      "I felt frustrated just now, and I want to talk about how we can solve this respectfully together.";
+  } else if (/\b(trash|garbage|worst|terrible|horrible|awful|suck|sucks|boring|ruin|ruined|ruining)\b/.test(lower)) {
+    correctedSentence =
+      "I think we can make this even better if we share a few constructive ideas together.";
+  } else if (/\b(never\s+listen|don't\s+care|didn't\s+care|selfish|unfair|rude|disrespectful)\b/.test(lower)) {
+    correctedSentence =
+      "I'd really appreciate feeling heard on this—could we take a moment to share both of our perspectives calmly?";
   } else {
     correctedSentence =
-      "I'm feeling a bit frustrated right now, so let's pause and talk about this kindly together.";
+      "I'm feeling a bit frustrated right now, and I'd like to talk this through kindly so we can work things out together.";
   }
 
   const reasons: string[] = [];

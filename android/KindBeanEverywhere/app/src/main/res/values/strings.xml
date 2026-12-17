@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">KindBean Everywhere</string>
+    <string name="share_activity_label">Transform with KindBean</string>
+    <string name="process_text_label">KindBean Transform</string>
+    <string name="keyboard_service_label">KindBean Keyboard</string>
+    <string name="keyboard_subtype_label">English (KindBean)</string>
+    <string name="privacy_headline">Your messages stay in your control</string>
+    <string name="privacy_summary">KindBean only transforms text you explicitly submit. It never monitors WhatsApp, never collects chat history, never logs keystrokes, and never auto-sends messages.</string>
+</resources>

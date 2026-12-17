@@ -140,14 +140,20 @@ export async function runHardwareCompatibilityCheck(): Promise<HardwareReport> {
       { powerPreference: "low-power" },
       { powerPreference: "high-performance" },
     ];
-    for (const options of adapterAttempts) {
-      try {
-        adapter = options
-          ? await nav.gpu.requestAdapter(options)
-          : await nav.gpu.requestAdapter();
-        if (adapter) break;
-      } catch {
-        // Try next adapter preference option
+    for (let pass = 0; pass < 2 && !adapter; pass++) {
+      for (const options of adapterAttempts) {
+        try {
+          adapter = options
+            ? await nav.gpu.requestAdapter(options)
+            : await nav.gpu.requestAdapter();
+          if (adapter) break;
+        } catch {
+          // Try next adapter preference option
+        }
+      }
+      if (!adapter && pass === 0) {
+        // Brief backoff handles transient null while Chrome/Android GPU process wakes up
+        await new Promise((resolve) => setTimeout(resolve, 250));
       }
     }
 
@@ -315,33 +321,43 @@ export async function checkCachedWebLLMModels(
   shaderF16Supported: boolean
 ): Promise<Record<string, boolean>> {
   const result: Record<string, boolean> = {};
+  for (const model of WEBLLM_MODELS) {
+    result[model.id] = false;
+  }
   if (typeof window === "undefined" || !("caches" in window)) {
     return result;
   }
   try {
+    // Fast-path: check browser Cache Storage keys before dynamically importing the heavy @mlc-ai/web-llm bundle
+    const cacheKeys = await window.caches.keys().catch(() => [] as string[]);
+    const hasWebLLMCache = cacheKeys.some((k) => /webllm/i.test(k));
+    if (!hasWebLLMCache) {
+      return result;
+    }
+
     const { hasModelInCache } = await import("@mlc-ai/web-llm");
-    for (const model of WEBLLM_MODELS) {
-      const resolvedId = resolveActualWebLLMModelId(model, shaderF16Supported);
-      const candidates = Array.from(
-        new Set([resolvedId, model.id, model.f32FallbackId].filter((id): id is string => Boolean(id)))
-      );
-      let found = false;
-      for (const candidateId of candidates) {
-        try {
-          if (await hasModelInCache(candidateId)) {
-            found = true;
-            break;
-          }
-        } catch {
-          // Ignore individual cache lookup error
-        }
-      }
-      result[model.id] = found;
-    }
+    await Promise.all(
+      WEBLLM_MODELS.map(async (model) => {
+        const resolvedId = resolveActualWebLLMModelId(model, shaderF16Supported);
+        const candidates = Array.from(
+          new Set(
+            [resolvedId, model.id, model.f32FallbackId].filter((id): id is string => Boolean(id))
+          )
+        );
+        const hits = await Promise.all(
+          candidates.map(async (candidateId) => {
+            try {
+              return Boolean(await hasModelInCache(candidateId));
+            } catch {
+              return false;
+            }
+          })
+        );
+        result[model.id] = hits.some(Boolean);
+      })
+    );
   } catch {
-    for (const model of WEBLLM_MODELS) {
-      result[model.id] = false;
-    }
+    // Keep default false map on cache API errors
   }
   return result;
 }
