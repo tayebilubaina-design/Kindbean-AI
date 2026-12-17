@@ -1797,35 +1797,46 @@ export class KindBeanAIRouter {
       };
     }
 
-    const safety = KindSafetyEngine.evaluateInput(latest);
-    if (!safety.allowedToGenerate) {
+    const priorHistory = options.messages.slice(0, -1);
+    const safetyContext = KindSafetyEngine.evaluateEmpathyInput(latest, priorHistory);
+    if (safetyContext.requiresImmediateSafetyBlock) {
       void emitTelemetry({
-        category: safety.flagCategory ?? "potentially_harmful_flag",
+        category: safetyContext.flagCategory ?? "potentially_harmful_flag",
         feature,
         provider: "safety-engine",
         success: true,
       });
       return {
         text: [
-          safety.supportHeading ?? "Please reach out for human support",
-          safety.supportMessage ?? "",
-          ...(safety.supportResources ?? []).map((r) => `• ${r}`),
+          safetyContext.supportHeading ?? "Immediate safety comes first",
+          safetyContext.supportMessage ?? "",
+          ...(safetyContext.supportResources ?? []).map((r) => `• ${r}`),
         ].join("\n\n"),
         providerKey: "safety",
-        modeUsed: "KindSafety Engine",
+        modeUsed: "KindSafety Engine (Urgent Guidance)",
         isBasicFallback: true,
         stoppedEarly: false,
         adultSupportBanner: {
-          heading: safety.supportHeading ?? "Human support recommended",
-          message: safety.supportMessage ?? "",
-          resources: safety.supportResources ?? [],
+          heading: safetyContext.supportHeading ?? "Immediate safety comes first",
+          message: safetyContext.supportMessage ?? "",
+          resources: safetyContext.supportResources ?? [],
         },
       };
     }
 
-    const sysPrompt =
+    if (safetyContext.flagCategory) {
+      void emitTelemetry({
+        category: safetyContext.flagCategory,
+        feature,
+        provider: "safety-engine",
+        success: true,
+      });
+    }
+
+    const baseSysPrompt =
       options.systemInstructionOverride ??
       (options.secretMode ? SECRET_FRIENDS_SYSTEM_PROMPT : EMPATHYBOT_SYSTEM_PROMPT);
+    const sysPrompt = `${baseSysPrompt}\n\n[Current Conversation Calibration]\n${safetyContext.contextHintForModel}`;
 
     const t0 = performance.now();
     const order = this.getEffectiveProviderOrder("generation");

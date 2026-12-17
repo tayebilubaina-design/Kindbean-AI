@@ -12,6 +12,7 @@ import {
   resolveActualWebLLMModelId,
 } from "../../services/models";
 import type { HardwareReport, ModelCatalogEntry } from "../../types/kindbean";
+import { installWebGPUAdapterShim } from "../../services/webgpuAdapterShim";
 import type { AIProviderStatusCode, ModelLifecycleState } from "./TransformersProvider";
 
 const SELECTED_MODEL_STORAGE_KEY = "kindbean_webllm_selected_model";
@@ -48,7 +49,10 @@ function isWorkerExternalInstanceError(raw: string): boolean {
     lower.includes("instance reference") ||
     lower.includes("no longer exists") ||
     lower.includes("operationerror") ||
-    lower.includes("worker")
+    lower.includes("worker") ||
+    lower.includes("compatible gpu") ||
+    lower.includes("requestadapter") ||
+    lower.includes("webgpu")
   );
 }
 
@@ -584,6 +588,7 @@ export class WebLLMProvider {
 
     let timer: ReturnType<typeof setTimeout> | null = null;
     const createPromise = (async () => {
+      installWebGPUAdapterShim();
       if (mode === "main-thread") {
         return await webllmMod.CreateMLCEngine(targetId, { initProgressCallback }, chatOpts);
       }
@@ -804,9 +809,26 @@ export class WebLLMProvider {
         const raw = err instanceof Error ? err.message : String(err);
         const lower = raw.toLowerCase();
         this.lastFailedAt = Date.now();
+        this.progress = 0;
+
+        if (
+          lower.includes("unable to find a compatible gpu") ||
+          lower.includes("requestadapter") ||
+          lower.includes("no compatible gpu") ||
+          lower.includes("webgpu is not supported")
+        ) {
+          this.status = "UNAVAILABLE";
+          this.lifecycleState = "Unavailable";
+          this.error =
+            "Your browser did not grant a WebGPU hardware adapter on this device. KindBean automatically uses backup AI so every feature continues working smoothly.";
+          this.detail =
+            "WebGPU GPU adapter unavailable in this browser — backup AI is active automatically.";
+          this.emitState(onUpdate);
+          return false;
+        }
+
         this.status = "ERROR";
         this.lifecycleState = "Failed";
-        this.progress = 0;
 
         if (typeof navigator !== "undefined" && navigator.onLine === false && !isCached) {
           this.error = "Internet connection lost while downloading WebLLM model files.";
@@ -822,9 +844,9 @@ export class WebLLMProvider {
         ) {
           this.error = `Mobile/GPU memory limit reached for ${this.selectedModel.displayName}. Close other browser tabs or switch to SmolLM2 360M (~260 MB) in AI Control Centre.`;
         } else {
-          this.error = `WebLLM initialization failed: ${raw}`;
+          this.error = `WebLLM initialization paused: ${raw.replace(/https?:\/\/\S+/g, "").trim()}`;
         }
-        this.detail = `WebLLM failed to initialize (${this.selectedModel.displayName}) — see error below.`;
+        this.detail = `WebLLM could not initialize (${this.selectedModel.displayName}) — backup AI remains active.`;
         this.emitState(onUpdate);
         return false;
       }

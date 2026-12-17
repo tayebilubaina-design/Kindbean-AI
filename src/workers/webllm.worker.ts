@@ -1,4 +1,7 @@
 import { WebWorkerMLCEngineHandler } from "@mlc-ai/web-llm";
+import { installWebGPUAdapterShim } from "../services/webgpuAdapterShim";
+
+installWebGPUAdapterShim();
 
 const handler = new WebWorkerMLCEngineHandler();
 

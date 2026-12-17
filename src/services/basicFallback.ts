@@ -3,6 +3,7 @@ import type {
   KindnessLabResult,
   TruthCheckResult,
 } from "../types/kindbean";
+import { assessEmpathySafetyContext } from "../ai/empathyCalibration";
 
 export interface BasicVerifyResult {
   isPositive: boolean;
@@ -144,18 +145,60 @@ export function runBasicChatFallback(
 ): string {
   const cleaned = userMessage.trim().replace(/\s+/g, " ");
   const lower = cleaned.toLowerCase();
-  const topicExtract = extractCleanTopic(cleaned).slice(0, 90);
   const previousUserTurns = recentHistory.filter((m) => m.role === "user").length;
   const safeQuote =
     cleaned.length > 85
       ? `${cleaned.slice(0, 82).replace(/\s+\S*$/, "")}...`
       : cleaned;
 
+  // Evaluate full conversational context BEFORE matching any surface keywords
+  const priorHistory =
+    recentHistory.length > 0 &&
+    recentHistory[recentHistory.length - 1]?.role === "user" &&
+    recentHistory[recentHistory.length - 1]?.content.trim() === cleaned
+      ? recentHistory.slice(0, -1)
+      : recentHistory;
+
+  const calibration = assessEmpathySafetyContext(cleaned, priorHistory);
+
+  if (calibration.requiresImmediateSafetyBlock) {
+    return [
+      calibration.supportHeading ?? "Immediate safety comes first",
+      calibration.supportMessage ?? "",
+      ...(calibration.supportResources ?? []).map((r) => `• ${r}`),
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+  }
+
+  if (calibration.calibratedFallbackResponse) {
+    return calibration.calibratedFallbackResponse;
+  }
+
+  if (calibration.scenario === "benign_game_or_metaphor") {
+    if (/\b(chess|checkers|monopoly|uno|scrabble|board\s*game|video\s*games?|match|tournament)\b/i.test(cleaned)) {
+      return [
+        "Sounds like quite a match! Losing a good game—especially to a sharp opponent or a kid who's improving fast—can be equal parts surprising and impressive.",
+        "How did the game turn around, and are you planning a rematch?",
+      ].join("\n\n");
+    }
+    return [
+      "Sounds like you're talking through a competitive or high-energy moment—nothing wrong with celebrating a win or venting after a tough round.",
+      "What part of it stood out most to you?",
+    ].join("\n\n");
+  }
+
+  if (calibration.scenario === "fictional_or_hypothetical") {
+    return [
+      "That sounds like an interesting creative or storytelling problem. In fiction, conflict or action scenes usually land best when you focus on the emotional stakes and consequences afterward—how the characters react, what changes between them, and what it costs them—rather than just the mechanics of the clash.",
+      "What tone are you aiming for in that scene, or what do you want the reader to feel afterward?",
+    ].join("\n\n");
+  }
+
   if (/^(hi|hello|hey|good\s+(morning|afternoon|evening)|how\s+are\s+you|what's\s+up|sup|yo)[!?. ]*$/i.test(cleaned)) {
     return [
-      "Hi! I'm glad you checked in with EmpathyBot.",
-      "What's on your mind today? You can share anything—a friendship bump, school stress, family tension, a tricky text you want to reply to, or just how your day is going.",
-      "(Running in Built-in Smart Rules mode right now since no local WebGPU or cloud model is active.)",
+      "Hi! Good to hear from you.",
+      "What's on your mind today? Whether it's a tricky conversation, a rough moment, or something you just want to think through calmly, we can take it one step at a time.",
     ].join("\n\n");
   }
 
@@ -177,7 +220,7 @@ export function runBasicChatFallback(
 
   if (/\b(apolog|sorry|mistake|snap(ped)?|mess(ed)? up|forgive|feel\s+bad|hurt\s+(my\s+)?friend)\b/.test(lower)) {
     return [
-      `Wanting to make things right shows real care and maturity. For what happened${topicExtract ? ` (${topicExtract})` : ""}, a sincere apology works best in three clear parts:`,
+      "Wanting to make things right shows real care and maturity. A sincere apology works best in three clear parts:",
       "1. Own your part directly without excuses: \"I'm really sorry I snapped earlier—that wasn't fair to you.\"",
       "2. Acknowledge how it felt on their side: \"I can see why that hurt or frustrated you.\"",
       "3. Share what you'll do next time, and give them space to reply when they're ready.",
@@ -199,7 +242,7 @@ export function runBasicChatFallback(
 
   if (/\b(bully|mean|teas|exclud|left\s+out|group\s+chat|rumor|laughing\s+at|ignored?\s+(me|my)|ghost(ed|ing)|betray)\b/.test(lower)) {
     return [
-      `Being left out, ignored, or treated unkindly${topicExtract ? ` (${topicExtract})` : ""} stings—your feelings make complete sense.`,
+      "Being left out, ignored, or treated unkindly really stings—your feelings make complete sense.",
       "• Pause before sending an angry reply in a group chat so things don't escalate.",
       "• If it's a close friend who went quiet, a gentle check-in works well: \"Hey, I felt a bit left out earlier—are we okay?\"",
       "• If teasing or harassment keeps happening, save screenshots privately and loop in a parent, teacher, or school counsellor.",
@@ -217,25 +260,25 @@ export function runBasicChatFallback(
 
   if (/\b(present|speech|nervous|anxious|scared|worried|stage|test|exam|grade|fail(ed|ing)?|marks|score|study)\b/.test(lower)) {
     return [
-      `Feeling stressed or nervous about ${topicExtract || "school or a big moment"} is completely human—it means you care about doing well.`,
+      "Feeling nervous or stressed before a big presentation, exam, or school moment is completely human—it means you care about doing well.",
       "• Reset your nervous system first: breathe in for 4 seconds, out for 6 seconds, three times.",
-      "• Shrink the mountain into one tiny 10-minute step (just the opening two sentences, or reviewing one section).",
-      "• One tough test or shaky moment never defines your intelligence or your future—ask a teacher or friend for one tip if you feel stuck.",
+      "• Shrink the mountain into one tiny 10-minute step (practice just the opening two sentences, or review one key section).",
+      "• One tough moment never defines your ability or your future—ask a teacher or friend for quick practice feedback if you want a boost.",
     ].join("\n\n");
   }
 
   if (/\b(team|group\s+project|partner|slides?|homework|assignment|teammate|not\s+helping|teacher|classmate)\b/.test(lower)) {
     return [
-      `Handling ${topicExtract || "school teamwork"} goes much more smoothly with calm, concrete \"I\" statements instead of blame:`,
-      "• Try: \"Hey, I want to make sure we finish on time—I can take this section if you'd like to handle the next part by tonight.\"",
-      "• Break the work into clear, small pieces so everyone knows exactly what's theirs.",
-      "• If a teammate still doesn't follow through, check in privately and politely with your teacher early rather than carrying it all silently.",
+      "Bringing up uneven teamwork goes much more smoothly when you focus on shared goals and calm \"I\" statements instead of blame:",
+      "• Try saying: \"Hey, I want to make sure we finish our project on time—I can take this section if you'd like to handle the next part by tonight.\"",
+      "• Break the remaining tasks into clear, small pieces so everyone knows exactly what they own.",
+      "• If your teammate still doesn't follow through, check in privately and politely with your teacher early rather than carrying everything silently.",
     ].join("\n\n");
   }
 
   if (/\b(say\s+no|decline|boundary|pressure|uncomfortable|copy|cheat)\b/.test(lower)) {
     return [
-      `Setting a clear, friendly boundary${topicExtract ? ` around ${topicExtract}` : ""} doesn't make you rude—it shows self-respect:`,
+      "Setting a clear, friendly boundary doesn't make you rude—it shows healthy self-respect:",
       "• Keep it short and calm: \"Thanks for asking, I'm not comfortable with that—how about we try another way?\"",
       "• You don't need to invent a long excuse or over-apologize for protecting your time, comfort, or honesty.",
     ].join("\n\n");

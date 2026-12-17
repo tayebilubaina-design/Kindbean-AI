@@ -198,18 +198,16 @@ export function EmpathyBotPage() {
                     : `Initializing ${aiStatus.webllm.selectedModel.displayName} on WebGPU (${aiStatus.webllm.progress}%)...`}
                 </span>
               ) : aiStatus.webllm.status === "ERROR" ? (
-                <span className="text-rose-800">
-                  <strong>WebLLM error:</strong>{" "}
-                  {(aiStatus.webllm.error ?? "Initialization failed.").trim().replace(/\.?$/, ".")}{" "}
+                <span className="text-amber-950">
+                  <strong>Local WebLLM paused:</strong>{" "}
+                  {(aiStatus.webllm.error ?? "Initialization paused.").trim().replace(/\.?$/, ".")}{" "}
                   Active mode: <strong>{aiStatus.primaryProviderLabel}</strong>.
                 </span>
               ) : aiStatus.webllm.status === "UNAVAILABLE" ? (
-                <span className="text-amber-950">
-                  <strong>WebLLM unavailable on this tab:</strong>{" "}
-                  {aiStatus.webllm.error ??
-                    aiStatus.webllm.hardware?.summary ??
-                    "WebGPU is not exposed by this browser."}{" "}
-                  Active mode: <strong>{aiStatus.primaryProviderLabel}</strong>.
+                <span className="text-slate-700">
+                  <strong>Active mode: {aiStatus.primaryProviderLabel}.</strong>{" "}
+                  WebGPU GPU acceleration is not currently granted by this browser tab, so EmpathyBot
+                  is running seamlessly via backup AI.
                 </span>
               ) : aiStatus.webllm.downloadStatus === "Cached" ? (
                 <span>
