@@ -1,6 +1,6 @@
 import type {
   InitProgressReport,
-  WebWorkerMLCEngine,
+  MLCEngineInterface,
 } from "@mlc-ai/web-llm";
 import {
   checkCachedWebLLMModels,
@@ -16,6 +16,41 @@ import type { AIProviderStatusCode, ModelLifecycleState } from "./TransformersPr
 
 const SELECTED_MODEL_STORAGE_KEY = "kindbean_webllm_selected_model";
 const ACTIVE_MODEL_STORAGE_KEY = "kindbean_webllm_active_model";
+
+export function isFatalWebLLMGpuError(raw: string): boolean {
+  const lower = raw.toLowerCase();
+  return (
+    lower.includes("device lost") ||
+    lower.includes("disposed") ||
+    lower.includes("external instance") ||
+    lower.includes("instance reference") ||
+    lower.includes("no longer exists") ||
+    lower.includes("operationerror") ||
+    lower.includes("memory") ||
+    lower.includes("oom") ||
+    lower.includes("worker") ||
+    lower.includes("pipeline") ||
+    lower.includes("not loaded") ||
+    lower.includes("webgpu") ||
+    lower.includes("gpu") ||
+    lower.includes("buffer") ||
+    lower.includes("destroyed") ||
+    lower.includes("context lost") ||
+    lower.includes("abort") ||
+    lower.includes("invalid")
+  );
+}
+
+function isWorkerExternalInstanceError(raw: string): boolean {
+  const lower = raw.toLowerCase();
+  return (
+    lower.includes("external instance") ||
+    lower.includes("instance reference") ||
+    lower.includes("no longer exists") ||
+    lower.includes("operationerror") ||
+    lower.includes("worker")
+  );
+}
 
 function readStoredWebLLMModelId(key: string): string | null {
   if (typeof window === "undefined") return null;
@@ -73,17 +108,21 @@ export interface WebLLMState {
 }
 
 export class WebLLMProvider {
-  private engine: WebWorkerMLCEngine | null = null;
+  private engine: MLCEngineInterface | null = null;
   private worker: Worker | null = null;
+  private executionMode: "worker" | "main-thread" = "worker";
+  private activeContextWindow = 2048;
   private status: AIProviderStatusCode = "BASIC MODE";
   private lifecycleState: ModelLifecycleState = "Not downloaded";
   private progress = 0;
   private detail = "Model not downloaded or loaded yet (optional local LLM).";
   private selectedModel: ModelCatalogEntry;
   private hasExplicitSelection = false;
+  private userPickedModelThisSession = false;
   private hardware: HardwareReport | null = null;
   private error: string | null = null;
   private cachedModels: Record<string, boolean> = {};
+  private cacheScanned = false;
   private cancelled = false;
   private stoppedGeneration = false;
   private initPromise: Promise<boolean> | null = null;
@@ -118,6 +157,20 @@ export class WebLLMProvider {
       this.selectedModel,
       this.hardware?.shaderF16Supported ?? true
     );
+  }
+
+  private isConstrainedDevice(): boolean {
+    if (!this.hardware) return false;
+    return Boolean(
+      this.hardware.isMobileDevice ||
+        (this.hardware.deviceMemoryGB !== null && this.hardware.deviceMemoryGB <= 4) ||
+        (this.hardware.maxStorageBufferBindingSizeMB !== null &&
+          this.hardware.maxStorageBufferBindingSizeMB < 512)
+    );
+  }
+
+  private getRecommendedContextWindow(): number {
+    return this.isConstrainedDevice() ? 1024 : 2048;
   }
 
   private deriveStatuses(): {
@@ -199,6 +252,28 @@ export class WebLLMProvider {
     }
   }
 
+  private findAnyCachedModel(): ModelCatalogEntry | null {
+    if (this.cachedModels[this.selectedModel.id]) {
+      return this.selectedModel;
+    }
+    return WEBLLM_MODELS.find((m) => Boolean(this.cachedModels[m.id])) ?? null;
+  }
+
+  private adoptCachedModelIfAvailable(): void {
+    if (this.engine || this.initPromise || this.userPickedModelThisSession) {
+      return;
+    }
+    if (this.isSelectedModelCached()) {
+      return;
+    }
+    const cached = this.findAnyCachedModel();
+    if (cached) {
+      this.selectedModel = cached;
+      this.hasExplicitSelection = true;
+      saveStoredWebLLMModelId(SELECTED_MODEL_STORAGE_KEY, cached.id);
+    }
+  }
+
   async checkHardwareAndCache(includeCacheScan = false): Promise<HardwareReport> {
     const hw = await runHardwareCompatibilityCheck();
     this.hardware = hw;
@@ -221,6 +296,8 @@ export class WebLLMProvider {
     }
     if (includeCacheScan && hw.adapterAvailable) {
       this.cachedModels = await checkCachedWebLLMModels(hw.shaderF16Supported);
+      this.cacheScanned = true;
+      this.adoptCachedModelIfAvailable();
       this.refreshIdleSummary();
     }
     this.emitState();
@@ -232,6 +309,8 @@ export class WebLLMProvider {
     this.hardware = hw;
     if (hw.adapterAvailable) {
       this.cachedModels = await checkCachedWebLLMModels(hw.shaderF16Supported);
+      this.cacheScanned = true;
+      this.adoptCachedModelIfAvailable();
       this.refreshIdleSummary();
     }
     this.emitState();
@@ -241,23 +320,66 @@ export class WebLLMProvider {
     if (this.isReady() || this.initPromise) {
       return this.initPromise ? await this.initPromise : true;
     }
-    const activeId = readStoredWebLLMModelId(ACTIVE_MODEL_STORAGE_KEY);
-    if (!activeId) return false;
 
-    const found = WEBLLM_MODELS.find((m) => m.id === activeId);
-    if (!found) return false;
-
-    this.selectedModel = found;
-    this.hasExplicitSelection = true;
-
-    if (!this.hardware) {
+    if (!this.hardware || !this.cacheScanned) {
       await this.checkHardwareAndCache(true);
-    } else if (this.hardware.adapterAvailable && Object.keys(this.cachedModels).length === 0) {
-      this.cachedModels = await checkCachedWebLLMModels(this.hardware.shaderF16Supported);
     }
 
-    if (!this.hardware?.adapterAvailable || !this.cachedModels[activeId]) {
+    if (!this.hardware?.adapterAvailable) {
       return false;
+    }
+
+    const activeId = readStoredWebLLMModelId(ACTIVE_MODEL_STORAGE_KEY);
+    let targetModel: ModelCatalogEntry | null = null;
+
+    if (activeId && this.cachedModels[activeId]) {
+      targetModel = WEBLLM_MODELS.find((m) => m.id === activeId) ?? null;
+    }
+    if (!targetModel) {
+      // Even if ACTIVE_MODEL_STORAGE_KEY was never set or cleared, automatically restore
+      // whichever WebLLM model is already downloaded/cached in this browser!
+      targetModel = this.findAnyCachedModel();
+    }
+
+    if (!targetModel) {
+      return false;
+    }
+
+    this.selectedModel = targetModel;
+    this.hasExplicitSelection = true;
+    return await this.initialize(onUpdate);
+  }
+
+  /**
+   * Ensures a downloaded/cached (or currently loading) WebLLM model is initialized in GPU memory
+   * before EmpathyBot / Kindness Lab / Kind Stories falls back to Smart Rules.
+   * Never downloads an uncached model automatically.
+   */
+  async ensureReadyIfCachedOrLoading(onUpdate?: (state: WebLLMState) => void): Promise<boolean> {
+    if (this.isReady()) return true;
+    if (this.initPromise) {
+      return await this.initPromise;
+    }
+    if (this.status === "UNAVAILABLE" || this.status === "ERROR") {
+      return false;
+    }
+
+    if (!this.hardware || !this.cacheScanned) {
+      await this.checkHardwareAndCache(true);
+    }
+    if (!this.hardware?.adapterAvailable) {
+      return false;
+    }
+
+    const cached = this.findAnyCachedModel();
+    if (!cached) {
+      return false;
+    }
+
+    if (this.selectedModel.id !== cached.id) {
+      this.selectedModel = cached;
+      this.hasExplicitSelection = true;
+      saveStoredWebLLMModelId(SELECTED_MODEL_STORAGE_KEY, cached.id);
     }
 
     return await this.initialize(onUpdate);
@@ -272,6 +394,7 @@ export class WebLLMProvider {
 
     this.selectedModel = found;
     this.hasExplicitSelection = true;
+    this.userPickedModelThisSession = true;
     saveStoredWebLLMModelId(SELECTED_MODEL_STORAGE_KEY, found.id);
 
     if (switchingLoadedModel) {
@@ -292,26 +415,78 @@ export class WebLLMProvider {
 
   private async cleanupWorkerAndEngine(): Promise<void> {
     if (this.engine) {
-      try {
-        this.engine.interruptGenerate();
-        await this.engine.unload();
-      } catch {
-        // Ignore teardown errors
-      }
+      const stale = this.engine;
       this.engine = null;
+      try {
+        stale.interruptGenerate();
+        await stale.unload();
+      } catch {
+        // Ignore teardown errors on already-disposed GPU instances
+      }
     }
     if (this.worker) {
+      const staleWorker = this.worker;
+      this.worker = null;
       try {
-        this.worker.terminate();
+        staleWorker.terminate();
       } catch {
         // Ignore teardown errors
       }
-      this.worker = null;
     }
   }
 
-  async initialize(
+  private async createEngineInstance(
+    targetId: string,
+    mode: "worker" | "main-thread",
+    contextWindow: number,
+    isCached: boolean,
     onUpdate?: (state: WebLLMState) => void
+  ): Promise<MLCEngineInterface> {
+    const webllmMod = await import("@mlc-ai/web-llm");
+    const initProgressCallback = (report: InitProgressReport) => {
+      if (this.cancelled) return;
+      const pct = Math.max(1, Math.min(100, Math.round(report.progress * 100)));
+      const lowerReport = report.text.toLowerCase();
+      if (lowerReport.includes("fetch") || lowerReport.includes("download")) {
+        this.lifecycleState =
+          isCached && lowerReport.includes("cache") ? "Initializing" : "Downloading";
+      } else {
+        this.lifecycleState = "Initializing";
+      }
+      this.progress = pct;
+      this.detail = report.text;
+      this.emitState(onUpdate);
+    };
+
+    const chatOpts = { context_window_size: contextWindow };
+
+    if (mode === "main-thread") {
+      return await webllmMod.CreateMLCEngine(targetId, { initProgressCallback }, chatOpts);
+    }
+
+    const worker = new Worker(
+      new URL("../../workers/webllm.worker.ts", import.meta.url),
+      { type: "module" }
+    );
+
+    worker.onerror = (ev) => {
+      if (this.cancelled) return;
+      const msg = ev?.message || "WebLLM background worker crashed unexpectedly.";
+      this.handleRuntimeFailure(`WebLLM worker error: ${msg}`, onUpdate);
+    };
+
+    this.worker = worker;
+    return await webllmMod.CreateWebWorkerMLCEngine(
+      worker,
+      targetId,
+      { initProgressCallback },
+      chatOpts
+    );
+  }
+
+  async initialize(
+    onUpdate?: (state: WebLLMState) => void,
+    options?: { forceMode?: "worker" | "main-thread"; contextWindow?: number }
   ): Promise<boolean> {
     if (this.isReady()) return true;
     if (this.initPromise) {
@@ -360,6 +535,12 @@ export class WebLLMProvider {
       }
 
       const targetId = this.getEffectiveModelId();
+      const desiredContext = options?.contextWindow ?? this.getRecommendedContextWindow();
+      // On Android Chrome & mobile/tablet browsers, Dedicated Worker WebGPU frequently drops
+      // external instances ("OperationError: A valid external Instance reference no longer exists").
+      // Defaulting directly to main-thread WebGPU on mobile avoids that failure on Turn 1.
+      const preferredMode: "worker" | "main-thread" =
+        options?.forceMode ?? (this.hardware.isMobileDevice ? "main-thread" : this.executionMode);
 
       try {
         await this.cleanupWorkerAndEngine();
@@ -371,49 +552,59 @@ export class WebLLMProvider {
           : `Downloading ${this.selectedModel.displayName} (~${this.selectedModel.estimatedDownloadMB} MB)...`;
         this.emitState(onUpdate);
 
-        const { CreateWebWorkerMLCEngine } = await import("@mlc-ai/web-llm");
-        const worker = new Worker(
-          new URL("../../workers/webllm.worker.ts", import.meta.url),
-          { type: "module" }
-        );
+        let engine: MLCEngineInterface;
+        let finalMode: "worker" | "main-thread" = preferredMode;
+        let finalContext = desiredContext;
 
-        worker.onerror = (ev) => {
-          if (this.cancelled) return;
-          const msg = ev?.message || "WebLLM background worker crashed unexpectedly.";
-          this.handleRuntimeFailure(`WebLLM worker error: ${msg}`, onUpdate);
-        };
-
-        this.worker = worker;
-
-        const engine = await CreateWebWorkerMLCEngine(worker, targetId, {
-          initProgressCallback: (report: InitProgressReport) => {
-            if (this.cancelled) return;
-            const pct = Math.max(1, Math.min(100, Math.round(report.progress * 100)));
-            const lowerReport = report.text.toLowerCase();
-            if (lowerReport.includes("fetch") || lowerReport.includes("download")) {
-              this.lifecycleState = isCached && lowerReport.includes("cache") ? "Initializing" : "Downloading";
-            } else {
-              this.lifecycleState = "Initializing";
-            }
-            this.progress = pct;
-            this.detail = report.text;
+        try {
+          engine = await this.createEngineInstance(
+            targetId,
+            finalMode,
+            finalContext,
+            isCached,
+            onUpdate
+          );
+        } catch (primaryErr) {
+          const primaryRaw =
+            primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
+          // On Android Chrome / mobile WebGPU, Dedicated Workers can drop external GPU instances;
+          // retry once on main-thread with a compact 1024-token KV cache before failing.
+          if (
+            !this.cancelled &&
+            finalMode === "worker" &&
+            (isWorkerExternalInstanceError(primaryRaw) || this.isConstrainedDevice())
+          ) {
+            await this.cleanupWorkerAndEngine();
+            finalMode = "main-thread";
+            finalContext = Math.min(finalContext, 1024);
+            this.detail = `Retrying ${this.selectedModel.displayName} in mobile-safe WebGPU mode...`;
             this.emitState(onUpdate);
-          },
-        });
+            engine = await this.createEngineInstance(
+              targetId,
+              finalMode,
+              finalContext,
+              isCached,
+              onUpdate
+            );
+          } else {
+            throw primaryErr;
+          }
+        }
 
         if (this.cancelled) {
           await engine.unload().catch(() => {});
-          worker.terminate();
-          if (this.worker === worker) this.worker = null;
+          await this.cleanupWorkerAndEngine();
           return false;
         }
 
         this.engine = engine;
+        this.executionMode = finalMode;
+        this.activeContextWindow = finalContext;
         this.status = "READY";
         this.lifecycleState = "Ready";
         this.progress = 100;
         this.error = null;
-        this.detail = `Local AI ready (${this.selectedModel.displayName}) on WebGPU.`;
+        this.detail = `Local AI ready (${this.selectedModel.displayName}) on WebGPU${finalMode === "main-thread" ? " (compatibility mode)" : ""}.`;
         saveStoredWebLLMModelId(SELECTED_MODEL_STORAGE_KEY, this.selectedModel.id);
         saveStoredWebLLMModelId(ACTIVE_MODEL_STORAGE_KEY, this.selectedModel.id);
         this.cachedModels = await checkCachedWebLLMModels(this.hardware.shaderF16Supported);
@@ -441,9 +632,11 @@ export class WebLLMProvider {
           lower.includes("quota") ||
           lower.includes("storage") ||
           lower.includes("buffer") ||
-          lower.includes("device lost")
+          lower.includes("device lost") ||
+          lower.includes("external instance") ||
+          lower.includes("no longer exists")
         ) {
-          this.error = `Insufficient GPU/browser memory to load ${this.selectedModel.displayName}. Try closing other tabs or choosing SmolLM2 360M (~260 MB).`;
+          this.error = `Mobile/GPU memory limit reached for ${this.selectedModel.displayName}. Close other browser tabs or switch to SmolLM2 360M (~260 MB) in AI Control Centre.`;
         } else {
           this.error = `WebLLM initialization failed: ${raw}`;
         }
@@ -468,8 +661,52 @@ export class WebLLMProvider {
     this.lifecycleState = "Failed";
     this.progress = 0;
     this.error = message;
-    this.detail = "WebLLM stopped due to a runtime or GPU error — click Initialise to recover.";
+    this.detail = "WebLLM stopped due to a GPU or memory reset — click Retry or pick SmolLM2 360M.";
     this.emitState(onUpdate);
+  }
+
+  private async runCompletionOnce(options: {
+    systemInstruction: string;
+    trimmedHistory: Array<{ role: "user" | "assistant"; content: string }>;
+    maxTokens?: number;
+    temperature?: number;
+    onToken?: (partialText: string) => void;
+  }): Promise<{ text: string; stoppedEarly: boolean; modelId: string }> {
+    if (!this.engine) {
+      throw new Error("WebLLM engine handle is not available.");
+    }
+
+    let accumulated = "";
+    const stream = await this.engine.chat.completions.create({
+      messages: [
+        { role: "system", content: options.systemInstruction },
+        ...options.trimmedHistory,
+      ],
+      max_tokens: options.maxTokens ?? (this.isConstrainedDevice() ? 320 : 450),
+      temperature: options.temperature ?? 0.65,
+      repetition_penalty: 1.12,
+      stream: true,
+    });
+
+    for await (const chunk of stream) {
+      if (this.stoppedGeneration) break;
+      const delta = chunk.choices[0]?.delta?.content ?? "";
+      if (delta) {
+        accumulated += delta;
+        options.onToken?.(accumulated);
+      }
+    }
+
+    const finalText = accumulated.trim();
+    if (!finalText && !this.stoppedGeneration) {
+      throw new Error("WebLLM completed without returning any generated tokens.");
+    }
+
+    return {
+      text: finalText,
+      stoppedEarly: this.stoppedGeneration,
+      modelId: this.getEffectiveModelId(),
+    };
   }
 
   async generate(options: {
@@ -494,74 +731,97 @@ export class WebLLMProvider {
     this.detail = `Generating locally with ${this.selectedModel.displayName}...`;
     this.emitState();
 
-    // Keep recent conversational turns cleanly formatted and bounded for compact 0.5B-1.5B models
+    // Keep recent conversational turns cleanly formatted and bounded for compact 0.36B-1.5B models
+    const maxTurns = this.isConstrainedDevice() ? 6 : 10;
+    const maxCharsPerTurn = this.isConstrainedDevice() ? 1200 : 2400;
     const trimmedHistory = options.messages
       .filter((m) => (m.role === "user" || m.role === "assistant") && m.content.trim().length > 0)
-      .slice(-10)
+      .slice(-maxTurns)
       .map((m) => ({
         role: m.role,
-        content: m.content.trim().slice(0, 2400),
+        content: m.content.trim().slice(0, maxCharsPerTurn),
       }));
 
-    if (trimmedHistory.length <= 1) {
-      await this.engine.resetChat(false).catch(() => {});
-    }
-
-    let accumulated = "";
     try {
-      const stream = await this.engine.chat.completions.create({
-        messages: [
-          { role: "system", content: options.systemInstruction },
-          ...trimmedHistory,
-        ],
-        max_tokens: options.maxTokens ?? 450,
-        temperature: options.temperature ?? 0.65,
-        repetition_penalty: 1.12,
-        stream: true,
+      const result = await this.runCompletionOnce({
+        systemInstruction: options.systemInstruction,
+        trimmedHistory,
+        maxTokens: options.maxTokens,
+        temperature: options.temperature,
+        onToken: options.onToken,
       });
-
-      for await (const chunk of stream) {
-        if (this.stoppedGeneration) break;
-        const delta = chunk.choices[0]?.delta?.content ?? "";
-        if (delta) {
-          accumulated += delta;
-          options.onToken?.(accumulated);
-        }
-      }
-
-      const finalText = accumulated.trim();
-      if (!finalText && !this.stoppedGeneration) {
-        throw new Error("WebLLM completed without returning any generated tokens.");
-      }
 
       if (this.isReady()) {
         this.lifecycleState = "Ready";
-        this.detail = `Local AI ready (${this.selectedModel.displayName}) on WebGPU.`;
+        this.detail = `Local AI ready (${this.selectedModel.displayName}) on WebGPU${this.executionMode === "main-thread" ? " (compatibility mode)" : ""}.`;
         this.emitState();
       }
 
-      return {
-        text: finalText,
-        stoppedEarly: this.stoppedGeneration,
-        modelId: this.getEffectiveModelId(),
-      };
+      return result;
     } catch (err) {
       const raw = err instanceof Error ? err.message : String(err);
-      const lower = raw.toLowerCase();
-      const fatalWorkerOrGpu =
-        lower.includes("device lost") ||
-        lower.includes("disposed") ||
-        lower.includes("memory") ||
-        lower.includes("oom") ||
-        lower.includes("worker") ||
-        lower.includes("pipeline") ||
-        lower.includes("not loaded") ||
-        lower.includes("webgpu") ||
-        lower.includes("abort");
 
-      if (fatalWorkerOrGpu && !this.stoppedGeneration) {
-        this.handleRuntimeFailure(`WebLLM inference error: ${raw}`);
-      } else if (this.engine) {
+      // If browser WebGPU dropped the GPUDevice/external instance or disposed the TVM object,
+      // tear down cleanly and attempt ONE automatic recovery reload (using main-thread mode +
+      // compact context window) before surfacing an error or falling back.
+      if (isFatalWebLLMGpuError(raw) && !this.stoppedGeneration) {
+        const nextMode: "worker" | "main-thread" =
+          this.executionMode === "worker" && isWorkerExternalInstanceError(raw)
+            ? "main-thread"
+            : this.executionMode;
+        const nextContext =
+          this.activeContextWindow > 1024 ? 1024 : Math.max(512, this.activeContextWindow);
+
+        await this.cleanupWorkerAndEngine();
+        this.status = "LOADING";
+        this.lifecycleState = "Initializing";
+        this.detail = `WebGPU reset detected — automatically recovering ${this.selectedModel.displayName}...`;
+        this.emitState();
+
+        const recovered = await this.initialize(undefined, {
+          forceMode: nextMode,
+          contextWindow: nextContext,
+        });
+
+        if (recovered && this.engine && !this.stoppedGeneration) {
+          try {
+            this.lifecycleState = "Generating";
+            this.detail = `Generating locally with ${this.selectedModel.displayName}...`;
+            this.emitState();
+
+            const retryResult = await this.runCompletionOnce({
+              systemInstruction: options.systemInstruction,
+              trimmedHistory: trimmedHistory.slice(-4),
+              maxTokens: options.maxTokens,
+              temperature: options.temperature,
+              onToken: options.onToken,
+            });
+
+            if (this.isReady()) {
+              this.lifecycleState = "Ready";
+              this.detail = `Local AI ready (${this.selectedModel.displayName}) on WebGPU${this.executionMode === "main-thread" ? " (compatibility mode)" : ""}.`;
+              this.emitState();
+            }
+
+            return retryResult;
+          } catch (retryErr) {
+            const retryRaw = retryErr instanceof Error ? retryErr.message : String(retryErr);
+            const friendly = this.isConstrainedDevice()
+              ? `WebGPU memory was reclaimed by your browser (${retryRaw}). Switch to SmolLM2 360M (~260 MB) in AI Control Centre and close extra tabs.`
+              : `WebLLM GPU session ended (${retryRaw}). Click Retry WebLLM Initialisation or choose a smaller model.`;
+            this.handleRuntimeFailure(friendly);
+            throw new Error(friendly);
+          }
+        }
+
+        const friendly = this.isConstrainedDevice()
+          ? `WebGPU reset on this mobile/tablet browser (${raw}). Switch to SmolLM2 360M (~260 MB) in AI Control Centre and close extra tabs.`
+          : `WebLLM GPU error (${raw}). Click Retry WebLLM Initialisation or pick a smaller model.`;
+        this.handleRuntimeFailure(friendly);
+        throw new Error(friendly);
+      }
+
+      if (this.engine) {
         this.lifecycleState = "Ready";
         this.detail = `Local AI ready (${this.selectedModel.displayName}) on WebGPU.`;
         this.emitState();
@@ -571,7 +831,7 @@ export class WebLLMProvider {
       this.generationInFlight = false;
       if (this.engine && this.status === "READY" && this.lifecycleState === "Generating") {
         this.lifecycleState = "Ready";
-        this.detail = `Local AI ready (${this.selectedModel.displayName}) on WebGPU.`;
+        this.detail = `Local AI ready (${this.selectedModel.displayName}) on WebGPU${this.executionMode === "main-thread" ? " (compatibility mode)" : ""}.`;
         this.emitState();
       }
     }
@@ -587,10 +847,14 @@ export class WebLLMProvider {
   }
 
   async resetConversation(): Promise<void> {
+    if (!this.engine || this.status !== "READY") return;
     try {
-      await this.engine?.resetChat(false);
-    } catch {
-      // Ignore
+      await this.engine.resetChat(false);
+    } catch (err) {
+      const raw = err instanceof Error ? err.message : String(err);
+      if (isFatalWebLLMGpuError(raw)) {
+        this.handleRuntimeFailure(`WebGPU session was reset (${raw}).`);
+      }
     }
   }
 
@@ -610,6 +874,17 @@ export class WebLLMProvider {
     const { deleteModelAllInfoInCache } = await import("@mlc-ai/web-llm");
     await deleteModelAllInfoInCache(resolved);
     await this.checkHardwareAndCache(true);
+  }
+
+  /**
+   * Called on page beforeunload: releases GPU/worker handles without clearing
+   * ACTIVE_MODEL_STORAGE_KEY so the downloaded model auto-restores after refresh.
+   */
+  async releaseOnPageUnload(): Promise<void> {
+    this.cancelled = true;
+    this.stoppedGeneration = true;
+    this.generationInFlight = false;
+    await this.cleanupWorkerAndEngine();
   }
 
   async unload(
@@ -634,6 +909,7 @@ export class WebLLMProvider {
     this.progress = 0;
     if (this.hardware?.adapterAvailable) {
       this.cachedModels = await checkCachedWebLLMModels(this.hardware.shaderF16Supported);
+      this.cacheScanned = true;
     }
     if (options?.preserveSelected && this.isSelectedModelCached()) {
       this.refreshIdleSummary();

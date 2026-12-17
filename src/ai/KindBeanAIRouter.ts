@@ -366,6 +366,15 @@ export class KindBeanAIRouter {
     if (modelId) {
       this.webllm.selectModel(modelId);
     }
+    if (
+      this.preferredProvider === "basic" ||
+      (!this.autoSwitchEnabled &&
+        this.preferredProvider !== "webllm" &&
+        this.preferredProvider !== "auto")
+    ) {
+      this.preferredProvider = "webllm";
+      writePreferredProviderSetting("webllm");
+    }
     this.lastError = null;
     this.notify();
     const ok = await this.webllm.initialize(() => this.notify());
@@ -708,6 +717,9 @@ export class KindBeanAIRouter {
     }
 
     if (target === "webllm") {
+      if (!this.webllm.isReady()) {
+        await this.webllm.ensureReadyIfCachedOrLoading(() => this.notify());
+      }
       const wState = this.webllm.getState();
       if (!this.webllm.isReady()) {
         const reason =
@@ -1499,10 +1511,14 @@ export class KindBeanAIRouter {
     }
 
     // 2. Primary Generation Engine: WebLLM (local browser AI; Gemini is NOT used in Kindness Lab)
-    const wState = this.webllm.getState();
     const webllmAllowed =
       this.preferredProvider !== "basic" &&
       !(this.preferredProvider === "transformers" && !this.autoSwitchEnabled);
+
+    if (webllmAllowed && !this.webllm.isReady()) {
+      await this.webllm.ensureReadyIfCachedOrLoading(() => this.notify());
+    }
+    const wState = this.webllm.getState();
 
     let webllmFailureNotice: string | null = null;
 
@@ -1741,6 +1757,9 @@ export class KindBeanAIRouter {
 
     // 2. Advanced Local AI Backup: WebLLM (never Transformers.js for chat!)
     let webllmReason: string | null = null;
+    if (order.tryWebLLM && !this.webllm.isReady()) {
+      await this.webllm.ensureReadyIfCachedOrLoading(() => this.notify());
+    }
     if (order.tryWebLLM && this.webllm.isReady()) {
       try {
         const res = await this.webllm.generate({
@@ -2059,6 +2078,9 @@ export class KindBeanAIRouter {
 
     // 2. WebLLM local generative backup
     let webllmReason: string | null = null;
+    if (order.tryWebLLM && !this.webllm.isReady()) {
+      await this.webllm.ensureReadyIfCachedOrLoading(() => this.notify());
+    }
     if (order.tryWebLLM && this.webllm.isReady()) {
       try {
         const res = await this.webllm.generate({
@@ -2156,6 +2178,11 @@ export class KindBeanAIRouter {
 
   async resetConversation(): Promise<void> {
     await this.webllm.resetConversation();
+  }
+
+  async releaseOnPageUnload(): Promise<void> {
+    await this.webllm.releaseOnPageUnload();
+    this.gemini.unload();
   }
 
   async unload(): Promise<void> {

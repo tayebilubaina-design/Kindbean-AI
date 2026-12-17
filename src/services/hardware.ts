@@ -252,11 +252,21 @@ export async function checkCachedWebLLMModels(
     const { hasModelInCache } = await import("@mlc-ai/web-llm");
     for (const model of WEBLLM_MODELS) {
       const resolvedId = resolveActualWebLLMModelId(model, shaderF16Supported);
-      try {
-        result[model.id] = await hasModelInCache(resolvedId);
-      } catch {
-        result[model.id] = false;
+      const candidates = Array.from(
+        new Set([resolvedId, model.id, model.f32FallbackId].filter((id): id is string => Boolean(id)))
+      );
+      let found = false;
+      for (const candidateId of candidates) {
+        try {
+          if (await hasModelInCache(candidateId)) {
+            found = true;
+            break;
+          }
+        } catch {
+          // Ignore individual cache lookup error
+        }
       }
+      result[model.id] = found;
     }
   } catch {
     for (const model of WEBLLM_MODELS) {

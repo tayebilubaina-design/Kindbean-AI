@@ -79,8 +79,9 @@ export function EmpathyBotPage() {
         secretMode ? "Used private reflection space" : "Chatted with EmpathyBot",
         "empathybot_used"
       );
-    } catch {
-      setErrorMsg("KindBean is temporarily unavailable. Please try again.");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "";
+      setErrorMsg(msg || "KindBean is temporarily unavailable. Please try again.");
     } finally {
       setStreamingText("");
       setIsSending(false);
@@ -150,7 +151,27 @@ export function EmpathyBotPage() {
         <CloudAIConsentBanner secretMode={secretMode} />
 
         {/* Honest on-device WebLLM status & activation banner */}
-        {aiStatus.webllm.status === "READY" ? (
+        {aiStatus.webllm.status === "READY" &&
+        (aiStatus.preferredProvider === "basic" ||
+          (!aiStatus.autoSwitchEnabled &&
+            aiStatus.preferredProvider !== "webllm" &&
+            aiStatus.preferredProvider !== "auto")) ? (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-xs text-amber-950">
+            <span>
+              <strong>WebLLM is loaded, but paused by your AI setting:</strong>{" "}
+              {aiStatus.webllm.selectedModel.displayName} is ready in GPU memory, while your
+              provider setting is currently <strong>{aiStatus.preferredProvider}</strong>.
+            </span>
+            <button
+              type="button"
+              onClick={() => kindAIController.setPreferredProvider("webllm")}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-950 hover:bg-amber-100 whitespace-nowrap shrink-0"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              Use WebLLM Now
+            </button>
+          </div>
+        ) : aiStatus.webllm.status === "READY" ? (
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-xs text-emerald-950">
             <span>
               <strong>Local Neural AI Ready:</strong> {aiStatus.webllm.selectedModel.displayName}{" "}
@@ -172,8 +193,8 @@ export function EmpathyBotPage() {
               ) : aiStatus.webllm.status === "ERROR" ? (
                 <span className="text-rose-800">
                   <strong>WebLLM error:</strong>{" "}
-                  {aiStatus.webllm.error ?? "Initialization failed."} Active mode:{" "}
-                  <strong>{aiStatus.primaryProviderLabel}</strong>.
+                  {(aiStatus.webllm.error ?? "Initialization failed.").trim().replace(/\.?$/, ".")}{" "}
+                  Active mode: <strong>{aiStatus.primaryProviderLabel}</strong>.
                 </span>
               ) : aiStatus.webllm.status === "UNAVAILABLE" ? (
                 <span>
@@ -281,7 +302,10 @@ export function EmpathyBotPage() {
               {isSending && (
                 <div className="flex flex-col items-start">
                   <div className="max-w-2xl rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm leading-relaxed text-slate-800 whitespace-pre-wrap">
-                    {streamingText || "Thinking kindly..."}
+                    {streamingText ||
+                      (aiStatus.webllm.status === "LOADING"
+                        ? `Initializing ${aiStatus.webllm.selectedModel.displayName} into WebGPU (${aiStatus.webllm.progress}%)...`
+                        : "Thinking kindly...")}
                   </div>
                 </div>
               )}

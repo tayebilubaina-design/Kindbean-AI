@@ -129,18 +129,23 @@ export class TransformersProvider {
       : "Checking WebGPU, WebAssembly, and browser cache support...";
     onUpdate?.(this.getState());
 
+    // Use CPU WebAssembly (WASM) by default for lightweight ONNX classification (~90 MB).
+    // Sharing WebGPU between ONNX Runtime and WebLLM (TVMJS) causes GPUDevice loss /
+    // "OperationError: A valid external Instance reference no longer exists" on mobile and
+    // integrated GPUs. WASM keeps classification fast (~25-60ms) with zero WebGPU contention.
+    const wasmSupported = typeof WebAssembly !== "undefined";
     const canWebGPU =
+      !wasmSupported &&
       typeof navigator !== "undefined" &&
       "gpu" in navigator &&
       Boolean(await (navigator as Navigator & { gpu?: GPU }).gpu?.requestAdapter().catch(() => null));
 
-    const chosenDevice: "webgpu" | "wasm" = canWebGPU ? "webgpu" : "wasm";
-    const wasmSupported = typeof WebAssembly !== "undefined";
+    const chosenDevice: "webgpu" | "wasm" = wasmSupported ? "wasm" : "webgpu";
 
-    if (!canWebGPU && !wasmSupported) {
+    if (!wasmSupported && !canWebGPU) {
       this.status = "UNAVAILABLE";
       this.lifecycleState = "Not installed";
-      this.error = "Device does not support WebGPU or WebAssembly for local ML models.";
+      this.error = "Device does not support WebAssembly or WebGPU for local ML models.";
       this.detail = "Transformers.js runtime is unavailable on this browser.";
       onUpdate?.(this.getState());
       return false;

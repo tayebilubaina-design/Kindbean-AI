@@ -216,6 +216,20 @@ export function runBasicChatFallback(
     ].join("\n\n");
   }
 
+  if (
+    /\b(fat|ugly|looks?|appearance|body|skinny|overweight|insecure|ashamed|hate\s+myself|worthless|friends?\s+think|judge|judging|laugh\s+at\s+me)\b/.test(
+      lower
+    )
+  ) {
+    return [
+      header,
+      "It hurts deeply when it feels like friends are judging how you look. Real friendship is built on respect and care, not making someone feel small about their body or appearance.",
+      "1. Remember that unkind comments reflect someone else's insecurity or immaturity—not your worth as a person.",
+      "2. If a friend says something hurtful, you can set a calm boundary: \"Jokes about how I look aren't okay with me—please stop.\"",
+      "3. Spend time with people who make you feel safe and appreciated, and talk to a parent, trusted teacher, or school counsellor if these comments keep weighing on you.",
+    ].join("\n\n");
+  }
+
   if (/\b(sad|upset|lonely|stress|overwhelm|cry|bad\s+day|mad\s+at)\b/.test(lower)) {
     return [
       header,
@@ -230,10 +244,14 @@ export function runBasicChatFallback(
     previousUserTurns > 1
       ? ` (Turn ${previousUserTurns} in this chat — Smart Rules works best with short specific scenarios since no neural AI is currently active.)`
       : "";
+  const safeQuote =
+    cleaned.length > 75
+      ? `${cleaned.slice(0, 72).replace(/\s+\S*$/, "")}...`
+      : cleaned;
 
   return [
     header,
-    `Smart Rules cannot generate open-ended conversational AI for "${topicExtract || cleaned.slice(0, 70)}", because no neural AI model is active right now.${followUpNote}`,
+    `Smart Rules cannot generate open-ended conversational AI for "${safeQuote}", because no neural AI model is active right now.${followUpNote}`,
     "You can try sharing a specific school, friendship, apology, or boundary situation for structured tips—or open AI Control Centre to verify why WebLLM or Gemini isn't active.",
   ].join("\n\n");
 }

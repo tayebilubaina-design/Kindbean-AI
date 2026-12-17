@@ -197,17 +197,19 @@ export function recommendWebLLMModel(hardware: HardwareReport | null): ModelCata
   const maxBufferMB = hardware.maxStorageBufferBindingSizeMB ?? 1024;
   const storageAvailMB = hardware.storageAvailableMB ?? 4096;
 
-  if (memGB <= 4 || maxBufferMB < 600 || storageAvailMB < 900) {
+  // Mobile phones and tablets have stricter browser WebGPU memory limits;
+  // SmolLM2 360M (~376 MB VRAM) avoids GPUDevice loss / OOM crashes.
+  if (hardware.isMobileDevice || memGB <= 4 || maxBufferMB < 600 || storageAvailMB < 900) {
     return WEBLLM_MODELS[3]; // SmolLM2-360M
   }
 
-  if (memGB <= 4 || storageAvailMB < 1400) {
+  if (storageAvailMB < 1400) {
     return WEBLLM_MODELS[2]; // Qwen2.5-0.5B
   }
 
-  if (memGB >= 8 && maxBufferMB >= 1024 && storageAvailMB >= 2500 && !hardware.isMobileDevice) {
+  if (memGB >= 8 && maxBufferMB >= 1024 && storageAvailMB >= 2500) {
     return WEBLLM_MODELS[0]; // Llama-3.2-1B-Instruct (fast & balanced default)
   }
 
-  return WEBLLM_MODELS[0];
+  return WEBLLM_MODELS[2]; // Qwen2.5-0.5B for mid-tier desktops
 }

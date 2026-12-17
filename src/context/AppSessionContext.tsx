@@ -139,7 +139,7 @@ export function AppSessionProvider({ children }: { children: React.ReactNode }) 
     const unsub = kindAIController.subscribe((snap) => setAiStatus(snap));
     void kindAIController.initialize();
     const onBeforeUnload = () => {
-      void kindAIController.unload();
+      void kindAIController.releaseOnPageUnload();
     };
     window.addEventListener("beforeunload", onBeforeUnload);
     return () => {
