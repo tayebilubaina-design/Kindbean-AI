@@ -21,6 +21,8 @@ const ACTIVE_MODEL_STORAGE_KEY = "kindbean_webllm_active_model";
 export function isFatalWebLLMGpuError(raw: string): boolean {
   const lower = raw.toLowerCase();
   return (
+    lower.includes("mapasync") ||
+    lower.includes("gpubuffer") ||
     lower.includes("device lost") ||
     lower.includes("disposed") ||
     lower.includes("external instance") ||
@@ -815,14 +817,18 @@ export class WebLLMProvider {
           lower.includes("unable to find a compatible gpu") ||
           lower.includes("requestadapter") ||
           lower.includes("no compatible gpu") ||
-          lower.includes("webgpu is not supported")
+          lower.includes("webgpu is not supported") ||
+          lower.includes("mapasync") ||
+          lower.includes("gpubuffer") ||
+          lower.includes("device lost") ||
+          lower.includes("external instance")
         ) {
           this.status = "UNAVAILABLE";
           this.lifecycleState = "Unavailable";
           this.error =
-            "Your browser did not grant a WebGPU hardware adapter on this device. KindBean automatically uses backup AI so every feature continues working smoothly.";
+            "WebGPU device reset or buffer mapping failure encountered on this mobile/tablet browser. KindBean automatically uses backup AI so every feature continues working smoothly.";
           this.detail =
-            "WebGPU GPU adapter unavailable in this browser — backup AI is active automatically.";
+            "WebGPU GPU reset encountered — backup AI is active automatically.";
           this.emitState(onUpdate);
           return false;
         }
