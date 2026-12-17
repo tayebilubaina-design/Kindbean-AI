@@ -31,7 +31,9 @@ export function LocalAIReadinessPanel({ featureName }: LocalAIReadinessPanelProp
 
   const webllm = aiStatus.webllm;
   const transformers = aiStatus.transformers;
-  const webgpuSupported = aiStatus.webgpuAvailable && Boolean(webllm.hardware?.webgpuSupported);
+  const webgpuApiPresent = Boolean(webllm.hardware?.webgpuSupported);
+  const webgpuSupported = aiStatus.webgpuAvailable && webgpuApiPresent;
+  const canAttemptWebLLM = webgpuSupported || webgpuApiPresent;
   const webllmReady = webllm.status === "READY";
   const webllmLoading = webllm.status === "LOADING";
   const transformersReady = transformers.status === "READY";
@@ -100,8 +102,10 @@ export function LocalAIReadinessPanel({ featureName }: LocalAIReadinessPanelProp
                 ? "Ready"
                 : webllmLoading
                 ? `${webllm.lifecycleState} ${webllm.progress}%`
-                : !webgpuSupported
+                : !webgpuApiPresent
                 ? "WebGPU Unavailable"
+                : !webgpuSupported
+                ? "GPU Adapter Busy"
                 : webllm.downloadStatus === "Cached"
                 ? "Cached (Load Needed)"
                 : "Not Loaded"}
@@ -109,7 +113,7 @@ export function LocalAIReadinessPanel({ featureName }: LocalAIReadinessPanelProp
           </div>
 
           <p className="mt-1 text-[11px] leading-relaxed text-slate-600">
-            {!webgpuSupported
+            {!webgpuApiPresent
               ? "WebGPU is not enabled in this browser. Use a WebGPU-capable browser (Chrome/Edge desktop or supported mobile) to load WebLLM."
               : webllm.error
               ? webllm.error
@@ -132,7 +136,7 @@ export function LocalAIReadinessPanel({ featureName }: LocalAIReadinessPanelProp
           )}
 
           <div className="mt-2.5 flex flex-wrap items-center gap-2">
-            {!webllmReady && webgpuSupported && !webllmLoading && (
+            {!webllmReady && canAttemptWebLLM && !webllmLoading && (
               <button
                 type="button"
                 onClick={() => void loadWebLLMModel()}
@@ -141,9 +145,21 @@ export function LocalAIReadinessPanel({ featureName }: LocalAIReadinessPanelProp
                 <Download className="h-3 w-3" />
                 <span>
                   {webllm.downloadStatus === "Cached"
-                    ? "Load Cached WebLLM"
+                    ? !webgpuSupported
+                      ? "Retry & Load Cached WebLLM"
+                      : "Load Cached WebLLM"
                     : `Download & Load (~${downloadSizeMB} MB)`}
                 </span>
+              </button>
+            )}
+
+            {!webllmReady && webgpuApiPresent && !webgpuSupported && !webllmLoading && (
+              <button
+                type="button"
+                onClick={() => void kindBeanAIRouter.refreshWebLLMHardware(true, true)}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <span>Recheck WebGPU</span>
               </button>
             )}
 

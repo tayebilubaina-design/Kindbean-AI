@@ -159,10 +159,10 @@ export class WebLLMProvider {
   }
 
   getEffectiveModelId(): string {
-    return resolveActualWebLLMModelId(
-      this.selectedModel,
-      this.hardware?.shaderF16Supported ?? true
-    );
+    const f16Supported = this.hardware?.adapterAvailable
+      ? this.hardware.shaderF16Supported
+      : true;
+    return resolveActualWebLLMModelId(this.selectedModel, f16Supported);
   }
 
   private isConstrainedDevice(): boolean {
@@ -187,12 +187,12 @@ export class WebLLMProvider {
     const isCached = this.isSelectedModelCached();
 
     let downloadStatus: WebLLMDownloadStatus = "Not downloaded";
-    if (this.status === "UNAVAILABLE") {
-      downloadStatus = "Unavailable";
-    } else if (this.lifecycleState === "Downloading") {
+    if (this.lifecycleState === "Downloading") {
       downloadStatus = "Downloading";
     } else if (isCached || this.status === "READY") {
       downloadStatus = "Cached";
+    } else if (this.status === "UNAVAILABLE") {
+      downloadStatus = "Unavailable";
     }
 
     let initializationStatus: WebLLMInitializationStatus = "Not initialized";
@@ -292,12 +292,15 @@ export class WebLLMProvider {
     force = false
   ): Promise<HardwareReport> {
     const now = Date.now();
-    // Reuse fresh hardware report (45s TTL) unless explicitly forced, avoiding repeated
-    // navigator.gpu.requestAdapter() calls that cause transient null flapping under load.
+    // Reuse fresh *successful* hardware reports (45s TTL) unless explicitly forced, avoiding
+    // repeated navigator.gpu.requestAdapter() calls that cause transient null flapping under load.
+    // Never cache a failed probe (adapterAvailable === false) for 45s — only debounce for 2s so
+    // transient Android Chrome GPU process resets recover promptly!
+    const cacheTtlMs = this.hardware?.adapterAvailable ? 45_000 : 2_000;
     if (
       !force &&
       this.hardware &&
-      now - this.lastHardwareCheckAt < 45_000 &&
+      now - this.lastHardwareCheckAt < cacheTtlMs &&
       (!includeCacheScan || this.cacheScanned)
     ) {
       return this.hardware;
@@ -435,7 +438,7 @@ export class WebLLMProvider {
 
     this.selectedModel = targetModel;
     this.hasExplicitSelection = true;
-    return await this.initialize(onUpdate);
+    return await this.initialize(onUpdate, { allowDirectRetry: false });
   }
 
   /**
@@ -449,10 +452,10 @@ export class WebLLMProvider {
       return await this.initPromise;
     }
     if (this.status === "UNAVAILABLE") {
-      // If navigator.gpu exists, allow a periodic recheck in case the GPU process recovered
+      // If navigator.gpu exists, allow a quick forced recheck in case Chrome's GPU process recovered
       const lastCheckedMs = this.hardware?.checkedAt ? Date.parse(this.hardware.checkedAt) : 0;
-      if (this.hardware?.webgpuSupported && Date.now() - lastCheckedMs >= 15_000) {
-        await this.checkHardwareAndCache(true);
+      if (this.hardware?.webgpuSupported && Date.now() - lastCheckedMs >= 3_000) {
+        await this.checkHardwareAndCache(true, true);
       }
       if (!this.hardware?.adapterAvailable) {
         return false;
@@ -481,7 +484,7 @@ export class WebLLMProvider {
       saveStoredWebLLMModelId(SELECTED_MODEL_STORAGE_KEY, cached.id);
     }
 
-    return await this.initialize(onUpdate);
+    return await this.initialize(onUpdate, { allowDirectRetry: false });
   }
 
   selectModel(modelId: string): void {
@@ -627,30 +630,52 @@ export class WebLLMProvider {
 
   async initialize(
     onUpdate?: (state: WebLLMState) => void,
-    options?: { forceMode?: "worker" | "main-thread"; contextWindow?: number }
+    options?: {
+      forceMode?: "worker" | "main-thread";
+      contextWindow?: number;
+      allowDirectRetry?: boolean;
+    }
   ): Promise<boolean> {
     if (this.isReady()) return true;
     if (this.initPromise) {
       return await this.initPromise;
     }
 
+    const allowDirectRetry = options?.allowDirectRetry !== false;
+
     const runInit = async (): Promise<boolean> => {
       this.cancelled = false;
       this.error = null;
 
-      if (!this.hardware) {
-        await this.checkHardwareAndCache(true);
-      } else if (this.hardware.adapterAvailable) {
+      // Always run a fresh hardware check if no report exists OR the last probe returned no adapter
+      if (!this.hardware || !this.hardware.adapterAvailable) {
+        await this.checkHardwareAndCache(true, true);
+      } else {
         this.cachedModels = await checkCachedWebLLMModels(this.hardware.shaderF16Supported);
+        this.cacheScanned = true;
       }
 
-      if (!this.hardware || !this.hardware.adapterAvailable || this.hardware.compatibilityLevel === "incompatible") {
+      const hasWebGPUApi = Boolean(this.hardware?.webgpuSupported);
+      const adapterReady = Boolean(
+        this.hardware &&
+          this.hardware.adapterAvailable &&
+          this.hardware.compatibilityLevel !== "incompatible"
+      );
+
+      // Only hard-block when navigator.gpu does NOT exist at all, OR when a silent background
+      // restore saw no adapter. On an explicit user click (allowDirectRetry === true) when
+      // navigator.gpu IS exposed, still allow WebLLM's engine to attempt initialization directly
+      // (some Android Chrome builds grant an adapter inside WebLLM/Worker even after a transient
+      // main-thread null).
+      if (!this.hardware || !hasWebGPUApi || (!adapterReady && !allowDirectRetry)) {
         this.status = "UNAVAILABLE";
-        this.lifecycleState = this.hardware?.webgpuSupported ? "Unavailable" : "Not installed";
+        this.lifecycleState = hasWebGPUApi ? "Unavailable" : "Not installed";
         this.error =
           this.hardware?.errorReason ??
           "Device does not support WebLLM: WebGPU is unavailable or disabled on this browser.";
-        this.detail = "Device does not support WebLLM — use Gemini, Transformers.js, or Built-in Helper.";
+        this.detail = hasWebGPUApi
+          ? "WebGPU adapter was temporarily unavailable — tap Initialise Cached Model or Recheck Compatibility to try again."
+          : "Device does not support WebLLM — use Gemini, Transformers.js, or Built-in Helper.";
         this.emitState(onUpdate);
         return false;
       }
@@ -737,6 +762,22 @@ export class WebLLMProvider {
           await engine.unload().catch(() => {});
           await this.cleanupWorkerAndEngine();
           return false;
+        }
+
+        // If main-thread probe had returned null but WebLLM engine succeeded directly,
+        // promote hardware report to adapterAvailable = true so UI stays cleanly Ready!
+        if (!this.hardware.adapterAvailable) {
+          this.hardware = {
+            ...this.hardware,
+            checkedAt: new Date().toISOString(),
+            adapterAvailable: true,
+            compatibilityLevel: this.hardware.shaderF16Supported ? "optimal" : "compatible-f32",
+            headline: "WebGPU Ready (Verified via WebLLM Engine)",
+            summary:
+              "WebLLM successfully acquired a WebGPU device and loaded your local model in browser memory.",
+            errorReason: null,
+          };
+          this.lastKnownGoodHardware = this.hardware;
         }
 
         this.engine = engine;

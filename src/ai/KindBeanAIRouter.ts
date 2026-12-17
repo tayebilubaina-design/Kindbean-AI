@@ -330,6 +330,21 @@ export class KindBeanAIRouter {
       this.onlineBound = true;
       window.addEventListener("online", () => this.notify());
       window.addEventListener("offline", () => this.notify());
+      if (typeof document !== "undefined") {
+        document.addEventListener("visibilitychange", () => {
+          if (document.visibilityState !== "visible") return;
+          const wState = this.webllm.getState();
+          if (
+            wState.status === "UNAVAILABLE" &&
+            wState.hardware?.webgpuSupported &&
+            !wState.hardware.adapterAvailable
+          ) {
+            window.setTimeout(() => {
+              void this.refreshWebLLMHardware(true, true);
+            }, 600);
+          }
+        });
+      }
     }
     this.webllm.setOnStateChange(() => this.notify());
 

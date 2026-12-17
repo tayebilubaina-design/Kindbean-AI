@@ -1,9 +1,56 @@
 import type { HardwareReport } from "../types/kindbean";
 import { WEBLLM_MODELS, resolveActualWebLLMModelId } from "./models";
 
+const WEBGPU_VERIFIED_STORAGE_KEY = "kindbean_webgpu_previously_verified";
+
+let inFlightHardwareCheck: Promise<HardwareReport> | null = null;
+
+export function hasPreviouslyVerifiedWebGPU(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.localStorage.getItem(WEBGPU_VERIFIED_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function markWebGPUVerified(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(WEBGPU_VERIFIED_STORAGE_KEY, "1");
+  } catch {
+    // Ignore storage quota / private mode restrictions
+  }
+}
+
 function detectBrowser(): { name: string; version: string; isMobile: boolean } {
   const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
-  const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
+  const navAny = typeof navigator !== "undefined"
+    ? (navigator as Navigator & {
+        userAgentData?: { mobile?: boolean; platform?: string };
+        maxTouchPoints?: number;
+      })
+    : undefined;
+
+  const uaDataMobile = Boolean(navAny?.userAgentData?.mobile);
+  const uaDataAndroid = /android/i.test(navAny?.userAgentData?.platform ?? "");
+  const touchPoints = typeof navAny?.maxTouchPoints === "number" ? navAny.maxTouchPoints : 0;
+  const isCoarsePointer =
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(pointer: coarse)").matches;
+  // Android tablets in Chrome frequently send a Linux x86_64 Desktop Site UA;
+  // combining touch points + coarse pointer + Linux/Chrome catches Android tablets reliably.
+  const looksLikeTouchTablet =
+    touchPoints >= 2 &&
+    isCoarsePointer &&
+    (/Linux|Android|Macintosh/i.test(ua) || !/Windows NT/i.test(ua));
+
+  const isMobile =
+    /Android|iPhone|iPad|iPod|Mobile|Tablet/i.test(ua) ||
+    uaDataMobile ||
+    uaDataAndroid ||
+    looksLikeTouchTablet;
 
   let name = "Unknown Browser";
   let version = "";
@@ -29,6 +76,17 @@ function detectBrowser(): { name: string; version: string; isMobile: boolean } {
 }
 
 export async function runHardwareCompatibilityCheck(): Promise<HardwareReport> {
+  if (inFlightHardwareCheck) {
+    return await inFlightHardwareCheck;
+  }
+
+  inFlightHardwareCheck = performHardwareCompatibilityCheck().finally(() => {
+    inFlightHardwareCheck = null;
+  });
+  return await inFlightHardwareCheck;
+}
+
+async function performHardwareCompatibilityCheck(): Promise<HardwareReport> {
   const browser = detectBrowser();
   const nav = typeof navigator !== "undefined" ? (navigator as Navigator & {
     deviceMemory?: number;
@@ -135,31 +193,64 @@ export async function runHardwareCompatibilityCheck(): Promise<HardwareReport> {
 
   try {
     let adapter: GPUAdapter | null = null;
-    const adapterAttempts: Array<GPURequestAdapterOptions | undefined> = [
-      undefined,
-      { powerPreference: "low-power" },
-      { powerPreference: "high-performance" },
+    let usedCompatibilityMode = false;
+    let usedFallbackFlag = false;
+
+    const hardwareAttempts: Array<{
+      options?: GPURequestAdapterOptions & {
+        featureLevel?: string;
+        compatibilityMode?: boolean;
+      };
+      isCompat?: boolean;
+    }> = [
+      { options: undefined },
+      { options: { powerPreference: "low-power" } },
+      { options: { powerPreference: "high-performance" } },
+      // Chrome 135+ & 120-134 Android WebGPU Compatibility Mode (OpenGL ES 3.1 / Vulkan fallback)
+      { options: { featureLevel: "compatibility" }, isCompat: true },
+      { options: { compatibilityMode: true }, isCompat: true },
     ];
-    for (let pass = 0; pass < 2 && !adapter; pass++) {
-      for (const options of adapterAttempts) {
+
+    const passBackoffsMs = [0, 300, 650];
+    for (let pass = 0; pass < passBackoffsMs.length && !adapter; pass++) {
+      if (passBackoffsMs[pass] > 0) {
+        // Escalating backoff lets Android Chrome finish waking/restarting its GPU process
+        await new Promise((resolve) => setTimeout(resolve, passBackoffsMs[pass]));
+      }
+      for (const attempt of hardwareAttempts) {
         try {
-          adapter = options
-            ? await nav.gpu.requestAdapter(options)
+          adapter = attempt.options
+            ? await nav.gpu.requestAdapter(attempt.options as GPURequestAdapterOptions)
             : await nav.gpu.requestAdapter();
-          if (adapter) break;
+          if (adapter) {
+            usedCompatibilityMode = Boolean(attempt.isCompat);
+            break;
+          }
         } catch {
           // Try next adapter preference option
         }
       }
-      if (!adapter && pass === 0) {
-        // Brief backoff handles transient null while Chrome/Android GPU process wakes up
-        await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+
+    // Last-resort check: request browser fallback adapter (e.g. when Chrome temporarily demotes
+    // hardware WebGPU after a GPU watchdog reset)
+    if (!adapter) {
+      try {
+        adapter = await nav.gpu.requestAdapter({ forceFallbackAdapter: true });
+        if (adapter) {
+          usedFallbackFlag = true;
+        }
+      } catch {
+        // Ignore if forceFallbackAdapter is unsupported
       }
     }
 
     if (!adapter) {
+      const previouslyWorked = hasPreviouslyVerifiedWebGPU();
       const mobileRecoveryHint = browser.isMobile
-        ? " On Android Chrome, this often happens right after a GPU memory crash — fully close Chrome from Recent Apps, reopen it, tap Recheck WebGPU, and use SmolLM2 360M."
+        ? " On Android Chrome, this often happens right after a GPU memory crash or tab sleep — tap Initialise Cached Model or Recheck Compatibility, or close & reopen Chrome if it persists."
+        : previouslyWorked
+        ? " WebGPU worked on this device earlier — this is usually a temporary Chrome GPU process reset. Tap Initialise Cached Model to retry directly, or close & reopen Chrome."
         : "";
       const iframeRecoveryHint = isEmbeddedIframe
         ? " Because KindBean is running inside an embedded preview frame, try opening the app link directly in a full Chrome/Edge tab."
@@ -186,43 +277,49 @@ export async function runHardwareCompatibilityCheck(): Promise<HardwareReport> {
         browserVersion: browser.version,
         isMobileDevice: browser.isMobile,
         compatibilityLevel: "incompatible",
-        headline: "WebGPU found, but your browser did not grant a GPU adapter",
+        headline: previouslyWorked
+          ? "WebGPU GPU adapter is temporarily busy or resetting"
+          : "WebGPU found, but your browser did not grant a GPU adapter",
         summary: `Your browser exposes WebGPU, but requestAdapter() returned null.${mobileRecoveryHint}${iframeRecoveryHint}`,
         recommendations: [
           ...(isEmbeddedIframe
             ? ["Open the app URL directly in a full Chrome or Edge tab instead of the embedded preview frame."]
             : []),
-          ...(browser.isMobile
+          ...(browser.isMobile || previouslyWorked
             ? [
-                "Fully close Chrome from your phone's Recent Apps and reopen it to reset Android's WebGPU GPU process.",
-                "After reopening, tap Recheck Compatibility and select SmolLM2 360M (Low Memory) for reliable mobile chats.",
+                "Tap Initialise Cached Model or Recheck Compatibility to re-request the GPU adapter.",
+                "If Chrome's GPU process was reset after heavy memory use, fully close Chrome from Recent Apps, reopen it, and select SmolLM2 360M (Low Memory).",
               ]
             : [
                 "Enable Hardware Acceleration in browser settings and restart your browser.",
                 "Disable extreme battery-saver mode and tap Recheck Compatibility.",
               ]),
         ],
-        errorReason: browser.isMobile
-          ? "Chrome did not return a WebGPU adapter (common right after a mobile GPU crash or inside a preview frame). Fully close & reopen Chrome, or open in a full tab, then tap Recheck WebGPU."
+        errorReason: browser.isMobile || previouslyWorked
+          ? "Chrome temporarily returned null from requestAdapter() (common on Android/tablets after a GPU memory reset). Tap Initialise Cached Model or Recheck Compatibility — if it still fails, fully close & reopen Chrome and use SmolLM2 360M."
           : isEmbeddedIframe
           ? "requestAdapter() returned null inside the embedded preview frame. Open the app directly in a full Chrome/Edge tab and tap Recheck WebGPU."
           : "navigator.gpu.requestAdapter() returned null. Enable Hardware Acceleration, restart your browser, and tap Recheck WebGPU.",
       };
     }
 
+    markWebGPUVerified();
+
     const shaderF16Supported = adapter.features.has("shader-f16");
-    const info = (adapter as GPUAdapter & {
+    const adapterWithMeta = adapter as GPUAdapter & {
       info?: {
         vendor?: string;
         architecture?: string;
         device?: string;
         description?: string;
+        isFallbackAdapter?: boolean;
       };
       isFallbackAdapter?: boolean;
-    }).info;
+    };
+    const info = adapterWithMeta.info;
 
     const isFallbackAdapter = Boolean(
-      (adapter as GPUAdapter & { isFallbackAdapter?: boolean }).isFallbackAdapter
+      adapterWithMeta.isFallbackAdapter || info?.isFallbackAdapter || usedFallbackFlag
     );
 
     const maxStorageBufferBindingSizeMB = Math.round(
@@ -231,6 +328,15 @@ export async function runHardwareCompatibilityCheck(): Promise<HardwareReport> {
     const maxBufferSizeMB = Math.round(adapter.limits.maxBufferSize / (1024 * 1024));
 
     const recommendations: string[] = [];
+    if (isFallbackAdapter) {
+      recommendations.push(
+        "Chrome granted a fallback WebGPU adapter. Use SmolLM2 360M for fastest load and lower memory usage, or restart Chrome to restore hardware GPU acceleration."
+      );
+    } else if (usedCompatibilityMode) {
+      recommendations.push(
+        "WebGPU is active in Compatibility Mode on this device. SmolLM2 360M or Qwen 2.5 0.5B is recommended for reliable local inference."
+      );
+    }
     if (!shaderF16Supported) {
       recommendations.push(
         "Your GPU does not advertise shader-f16, so KindBean automatically selects q4f32 WebLLM weights for reliable compatibility."
@@ -241,9 +347,9 @@ export async function runHardwareCompatibilityCheck(): Promise<HardwareReport> {
         `Available browser cache space is ~${storageAvailableMB} MB. Choose SmolLM2 360M or Qwen 2.5 0.5B to stay well within storage limits.`
       );
     }
-    if (deviceMemoryGB !== null && deviceMemoryGB <= 4) {
+    if (browser.isMobile || (deviceMemoryGB !== null && deviceMemoryGB <= 4)) {
       recommendations.push(
-        "System memory reported as <= 4 GB. Close unused browser tabs before loading a local model."
+        "Mobile/tablet browser detected. SmolLM2 360M (~260 MB) is recommended to prevent Chrome GPU memory resets."
       );
     }
     if (recommendations.length === 0) {
@@ -259,8 +365,15 @@ export async function runHardwareCompatibilityCheck(): Promise<HardwareReport> {
       shaderF16Supported,
       isFallbackAdapter,
       gpuVendor: info?.vendor || "Detected WebGPU Adapter",
-      gpuArchitecture: info?.architecture || "Standard",
-      gpuDescription: info?.description || info?.device || "Hardware WebGPU Device",
+      gpuArchitecture: info?.architecture || (usedCompatibilityMode ? "Compatibility" : "Standard"),
+      gpuDescription:
+        info?.description ||
+        info?.device ||
+        (isFallbackAdapter
+          ? "Fallback WebGPU Adapter"
+          : usedCompatibilityMode
+          ? "WebGPU Compatibility Adapter"
+          : "Hardware WebGPU Device"),
       maxStorageBufferBindingSizeMB,
       maxBufferSizeMB,
       deviceMemoryGB,
@@ -273,10 +386,16 @@ export async function runHardwareCompatibilityCheck(): Promise<HardwareReport> {
       browserVersion: browser.version,
       isMobileDevice: browser.isMobile,
       compatibilityLevel: shaderF16Supported ? "optimal" : "compatible-f32",
-      headline: shaderF16Supported
+      headline: isFallbackAdapter
+        ? "WebGPU Ready (Fallback Adapter)"
+        : usedCompatibilityMode
+        ? "WebGPU Ready (Compatibility Mode)"
+        : shaderF16Supported
         ? "WebGPU Ready with FP16 Acceleration"
         : "WebGPU Ready (FP32 Compatibility Mode)",
-      summary: shaderF16Supported
+      summary: isFallbackAdapter
+        ? "Your browser granted a fallback WebGPU adapter. Smaller models like SmolLM2 360M work best."
+        : shaderF16Supported
         ? "Your device supports WebGPU and shader-f16, allowing fast 4-bit local LLM inference inside your browser."
         : "Your device supports WebGPU without shader-f16. KindBean will automatically use q4f32 model builds so shaders compile safely.",
       recommendations,

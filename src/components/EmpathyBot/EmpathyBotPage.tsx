@@ -225,14 +225,27 @@ export function EmpathyBotPage() {
               )}
             </div>
             {aiStatus.webllm.status === "UNAVAILABLE" && (
-              <button
-                type="button"
-                onClick={() => void kindAIController.refreshWebLLMHardware(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-950 hover:bg-amber-50 whitespace-nowrap shrink-0"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                Recheck WebGPU
-              </button>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {aiStatus.webllm.hardware?.webgpuSupported &&
+                  aiStatus.webllm.downloadStatus === "Cached" && (
+                    <button
+                      type="button"
+                      onClick={() => void handleEnableLocalChat()}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-700 whitespace-nowrap"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      Retry Cached Model
+                    </button>
+                  )}
+                <button
+                  type="button"
+                  onClick={() => void kindAIController.refreshWebLLMHardware(true, true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-950 hover:bg-amber-50 whitespace-nowrap"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Recheck WebGPU
+                </button>
+              </div>
             )}
             {aiStatus.webllm.status !== "LOADING" && aiStatus.webllm.status !== "UNAVAILABLE" && (
               <div className="flex flex-wrap items-center gap-2 shrink-0">

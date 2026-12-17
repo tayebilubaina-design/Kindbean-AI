@@ -688,16 +688,16 @@ export function AIControlCentrePage() {
           ) : (
             <button
               type="button"
-              disabled={!aiStatus.webgpuAvailable}
+              disabled={Boolean(hw && !hw.webgpuSupported)}
               onClick={() => void kindBeanAIRouter.loadWebLLM()}
               className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-700 disabled:bg-slate-300"
             >
               <Download className="h-3.5 w-3.5" />
               {aiStatus.webllm.status === "READY"
                 ? `WebLLM Ready (${aiStatus.webllm.selectedModel.displayName})`
-                : aiStatus.webllm.status === "ERROR"
+                : aiStatus.webllm.status === "ERROR" || aiStatus.webllm.status === "UNAVAILABLE"
                 ? aiStatus.webllm.cachedModels[aiStatus.webllm.selectedModel.id]
-                  ? `Retry Cached Model (${aiStatus.webllm.selectedModel.displayName})`
+                  ? `Retry & Initialise Cached Model (${aiStatus.webllm.selectedModel.displayName})`
                   : `Retry Download & Initialise (${aiStatus.webllm.selectedModel.displayName})`
                 : aiStatus.webllm.cachedModels[aiStatus.webllm.selectedModel.id]
                 ? `Initialise Cached Model (${aiStatus.webllm.selectedModel.displayName})`
