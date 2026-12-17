@@ -215,18 +215,33 @@ export function EmpathyBotPage() {
               )}
             </div>
             {aiStatus.webllm.status !== "LOADING" && aiStatus.webllm.status !== "UNAVAILABLE" && (
-              <button
-                type="button"
-                onClick={() => void handleEnableLocalChat()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 whitespace-nowrap shrink-0"
-              >
-                <Sparkles className="h-3.5 w-3.5" />
-                {aiStatus.webllm.status === "ERROR"
-                  ? "Retry WebLLM Initialisation"
-                  : aiStatus.webllm.downloadStatus === "Cached"
-                  ? `Initialise Cached ${aiStatus.webllm.selectedModel.displayName}`
-                  : "Turn On Local WebLLM Backup"}
-              </button>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {aiStatus.webllm.status === "ERROR" &&
+                  aiStatus.webllm.selectedModel.id !== "SmolLM2-360M-Instruct-q4f16_1-MLC" && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void kindAIController.loadWebLLM("SmolLM2-360M-Instruct-q4f16_1-MLC")
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-700 whitespace-nowrap"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      Switch to SmolLM2 360M (Low Memory)
+                    </button>
+                  )}
+                <button
+                  type="button"
+                  onClick={() => void handleEnableLocalChat()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 whitespace-nowrap"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  {aiStatus.webllm.status === "ERROR"
+                    ? "Retry WebLLM Initialisation"
+                    : aiStatus.webllm.downloadStatus === "Cached"
+                    ? `Initialise Cached ${aiStatus.webllm.selectedModel.displayName}`
+                    : "Turn On Local WebLLM Backup"}
+                </button>
+              </div>
             )}
           </div>
         )}

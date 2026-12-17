@@ -127,6 +127,7 @@ export class WebLLMProvider {
   private stoppedGeneration = false;
   private initPromise: Promise<boolean> | null = null;
   private generationInFlight = false;
+  private lastFailedAt = 0;
   private onStateChange: ((state: WebLLMState) => void) | null = null;
 
   constructor() {
@@ -170,6 +171,7 @@ export class WebLLMProvider {
   }
 
   private getRecommendedContextWindow(): number {
+    if (this.hardware?.isMobileDevice) return 768;
     return this.isConstrainedDevice() ? 1024 : 2048;
   }
 
@@ -256,7 +258,13 @@ export class WebLLMProvider {
     if (this.cachedModels[this.selectedModel.id]) {
       return this.selectedModel;
     }
-    return WEBLLM_MODELS.find((m) => Boolean(this.cachedModels[m.id])) ?? null;
+    const cachedList = WEBLLM_MODELS.filter((m) => Boolean(this.cachedModels[m.id]));
+    if (cachedList.length === 0) return null;
+    if (this.isConstrainedDevice()) {
+      // On mobile/low-memory devices, prefer the smallest cached model by VRAM
+      return [...cachedList].sort((a, b) => a.vramRequiredMB - b.vramRequiredMB)[0];
+    }
+    return cachedList[0];
   }
 
   private adoptCachedModelIfAvailable(): void {
@@ -360,7 +368,11 @@ export class WebLLMProvider {
     if (this.initPromise) {
       return await this.initPromise;
     }
-    if (this.status === "UNAVAILABLE" || this.status === "ERROR") {
+    if (this.status === "UNAVAILABLE") {
+      return false;
+    }
+    // Avoid tight retry loops right after an error, but allow recovery after 10 seconds
+    if (this.status === "ERROR" && Date.now() - this.lastFailedAt < 10_000) {
       return false;
     }
 
@@ -414,23 +426,32 @@ export class WebLLMProvider {
   }
 
   private async cleanupWorkerAndEngine(): Promise<void> {
-    if (this.engine) {
-      const stale = this.engine;
-      this.engine = null;
+    const staleEngine = this.engine;
+    const staleWorker = this.worker;
+    this.engine = null;
+    this.worker = null;
+
+    if (staleWorker) {
+      // Detach error handler and terminate immediately so a crashed worker never deadlocks unload()
       try {
-        stale.interruptGenerate();
-        await stale.unload();
-      } catch {
-        // Ignore teardown errors on already-disposed GPU instances
-      }
-    }
-    if (this.worker) {
-      const staleWorker = this.worker;
-      this.worker = null;
-      try {
+        staleWorker.onerror = null;
+        staleWorker.onmessage = null;
         staleWorker.terminate();
       } catch {
         // Ignore teardown errors
+      }
+    }
+
+    if (staleEngine && !staleWorker) {
+      // Main-thread engine: race unload() with a short timeout so a lost WebGPU device never hangs
+      try {
+        staleEngine.interruptGenerate();
+        await Promise.race([
+          staleEngine.unload(),
+          new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+        ]);
+      } catch {
+        // Ignore teardown errors on already-disposed GPU instances
       }
     }
   }
@@ -459,29 +480,52 @@ export class WebLLMProvider {
     };
 
     const chatOpts = { context_window_size: contextWindow };
+    const timeoutMs = isCached ? 60_000 : 300_000;
 
-    if (mode === "main-thread") {
-      return await webllmMod.CreateMLCEngine(targetId, { initProgressCallback }, chatOpts);
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const createPromise = (async () => {
+      if (mode === "main-thread") {
+        return await webllmMod.CreateMLCEngine(targetId, { initProgressCallback }, chatOpts);
+      }
+
+      const worker = new Worker(
+        new URL("../../workers/webllm.worker.ts", import.meta.url),
+        { type: "module" }
+      );
+
+      worker.onerror = (ev) => {
+        if (this.cancelled) return;
+        const msg = ev?.message || "WebLLM background worker crashed unexpectedly.";
+        this.handleRuntimeFailure(`WebLLM worker error: ${msg}`, onUpdate);
+      };
+
+      this.worker = worker;
+      return await webllmMod.CreateWebWorkerMLCEngine(
+        worker,
+        targetId,
+        { initProgressCallback },
+        chatOpts
+      );
+    })();
+
+    try {
+      return await Promise.race([
+        createPromise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            reject(
+              new Error(
+                isCached
+                  ? "WebGPU initialization timed out while loading cached model weights."
+                  : "WebLLM model download/initialization timed out."
+              )
+            );
+          }, timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer !== null) clearTimeout(timer);
     }
-
-    const worker = new Worker(
-      new URL("../../workers/webllm.worker.ts", import.meta.url),
-      { type: "module" }
-    );
-
-    worker.onerror = (ev) => {
-      if (this.cancelled) return;
-      const msg = ev?.message || "WebLLM background worker crashed unexpectedly.";
-      this.handleRuntimeFailure(`WebLLM worker error: ${msg}`, onUpdate);
-    };
-
-    this.worker = worker;
-    return await webllmMod.CreateWebWorkerMLCEngine(
-      worker,
-      targetId,
-      { initProgressCallback },
-      chatOpts
-    );
   }
 
   async initialize(
@@ -620,6 +664,7 @@ export class WebLLMProvider {
         }
         const raw = err instanceof Error ? err.message : String(err);
         const lower = raw.toLowerCase();
+        this.lastFailedAt = Date.now();
         this.status = "ERROR";
         this.lifecycleState = "Failed";
         this.progress = 0;
@@ -656,6 +701,7 @@ export class WebLLMProvider {
   private handleRuntimeFailure(message: string, onUpdate?: (state: WebLLMState) => void): void {
     this.generationInFlight = false;
     this.stoppedGeneration = false;
+    this.lastFailedAt = Date.now();
     void this.cleanupWorkerAndEngine();
     this.status = "ERROR";
     this.lifecycleState = "Failed";
@@ -676,25 +722,77 @@ export class WebLLMProvider {
       throw new Error("WebLLM engine handle is not available.");
     }
 
-    let accumulated = "";
-    const stream = await this.engine.chat.completions.create({
-      messages: [
-        { role: "system", content: options.systemInstruction },
-        ...options.trimmedHistory,
-      ],
-      max_tokens: options.maxTokens ?? (this.isConstrainedDevice() ? 320 : 450),
-      temperature: options.temperature ?? 0.65,
-      repetition_penalty: 1.12,
-      stream: true,
-    });
+    const compactBudget = this.activeContextWindow <= 1024;
+    const boundedSystem = compactBudget
+      ? options.systemInstruction.slice(0, 650)
+      : options.systemInstruction;
+    const boundedMaxTokens = compactBudget
+      ? Math.min(options.maxTokens ?? 240, 240)
+      : options.maxTokens ?? 450;
 
-    for await (const chunk of stream) {
-      if (this.stoppedGeneration) break;
-      const delta = chunk.choices[0]?.delta?.content ?? "";
-      if (delta) {
-        accumulated += delta;
-        options.onToken?.(accumulated);
+    let accumulated = "";
+    let firstTokenTimer: ReturnType<typeof setTimeout> | null = null;
+    let totalTimer: ReturnType<typeof setTimeout> | null = null;
+    let timedOut = false;
+
+    const abortForTimeout = () => {
+      timedOut = true;
+      try {
+        this.engine?.interruptGenerate();
+      } catch {
+        // Ignore
       }
+    };
+
+    const runStream = async () => {
+      const stream = await this.engine!.chat.completions.create({
+        messages: [
+          { role: "system", content: boundedSystem },
+          ...options.trimmedHistory,
+        ],
+        max_tokens: boundedMaxTokens,
+        temperature: options.temperature ?? 0.65,
+        repetition_penalty: 1.12,
+        stream: true,
+      });
+
+      for await (const chunk of stream) {
+        if (firstTokenTimer !== null) {
+          clearTimeout(firstTokenTimer);
+          firstTokenTimer = null;
+        }
+        if (this.stoppedGeneration || timedOut) break;
+        const delta = chunk.choices[0]?.delta?.content ?? "";
+        if (delta) {
+          accumulated += delta;
+          options.onToken?.(accumulated);
+        }
+      }
+    };
+
+    try {
+      await Promise.race([
+        runStream(),
+        new Promise<never>((_, reject) => {
+          firstTokenTimer = setTimeout(() => {
+            abortForTimeout();
+            reject(
+              new Error(
+                "WebGPU generation timed out waiting for the first token (device GPU may be busy or low on memory)."
+              )
+            );
+          }, 30_000);
+          totalTimer = setTimeout(() => {
+            abortForTimeout();
+            if (!accumulated.trim()) {
+              reject(new Error("WebLLM generation timed out after 65 seconds."));
+            }
+          }, 65_000);
+        }),
+      ]);
+    } finally {
+      if (firstTokenTimer !== null) clearTimeout(firstTokenTimer);
+      if (totalTimer !== null) clearTimeout(totalTimer);
     }
 
     const finalText = accumulated.trim();
@@ -704,7 +802,7 @@ export class WebLLMProvider {
 
     return {
       text: finalText,
-      stoppedEarly: this.stoppedGeneration,
+      stoppedEarly: this.stoppedGeneration || timedOut,
       modelId: this.getEffectiveModelId(),
     };
   }
@@ -732,8 +830,9 @@ export class WebLLMProvider {
     this.emitState();
 
     // Keep recent conversational turns cleanly formatted and bounded for compact 0.36B-1.5B models
-    const maxTurns = this.isConstrainedDevice() ? 6 : 10;
-    const maxCharsPerTurn = this.isConstrainedDevice() ? 1200 : 2400;
+    const compactBudget = this.activeContextWindow <= 1024 || this.isConstrainedDevice();
+    const maxTurns = compactBudget ? 4 : 10;
+    const maxCharsPerTurn = compactBudget ? 500 : 2400;
     const trimmedHistory = options.messages
       .filter((m) => (m.role === "user" || m.role === "assistant") && m.content.trim().length > 0)
       .slice(-maxTurns)
@@ -770,7 +869,7 @@ export class WebLLMProvider {
             ? "main-thread"
             : this.executionMode;
         const nextContext =
-          this.activeContextWindow > 1024 ? 1024 : Math.max(512, this.activeContextWindow);
+          this.activeContextWindow > 768 ? 768 : 512;
 
         await this.cleanupWorkerAndEngine();
         this.status = "LOADING";
