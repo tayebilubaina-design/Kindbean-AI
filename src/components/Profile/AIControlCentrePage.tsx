@@ -603,12 +603,18 @@ export function AIControlCentrePage() {
               </div>
             </div>
             <p className="mt-0.5 text-slate-600">{hw.summary}</p>
-            {hw.deviceMemoryGB !== null && (
-              <p className="mt-1 text-[11px] text-slate-500">
-                Device RAM reported: ~{hw.deviceMemoryGB} GB · Browser: {hw.browserName}{" "}
-                {hw.browserVersion}
-              </p>
+            {hw.compatibilityLevel === "incompatible" && hw.recommendations.length > 0 && (
+              <ul className="mt-2 list-disc space-y-1 pl-4 text-amber-950">
+                {hw.recommendations.map((rec) => (
+                  <li key={rec}>{rec}</li>
+                ))}
+              </ul>
             )}
+            <p className="mt-1.5 text-[11px] text-slate-500">
+              Browser: {hw.browserName} {hw.browserVersion}
+              {hw.deviceMemoryGB !== null ? ` · Device RAM reported: ~${hw.deviceMemoryGB} GB` : ""}
+              {hw.isMobileDevice ? " · Mobile profile" : ""}
+            </p>
           </div>
         )}
 

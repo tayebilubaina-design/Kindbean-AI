@@ -19,6 +19,13 @@ const STARTERS = [
   "I feel nervous before a big presentation tomorrow.",
 ];
 
+function createBubbleId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `msg-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export function EmpathyBotPage() {
   const { theme, aiStatus, logLocalGuestActivity } = useAppSession();
   const [secretMode, setSecretMode] = useState(false);
@@ -45,7 +52,7 @@ export function EmpathyBotPage() {
 
     setErrorMsg(null);
     const userMsg: BubbleMessage = {
-      id: crypto.randomUUID(),
+      id: createBubbleId(),
       role: "user",
       content: trimmed,
     };
@@ -66,7 +73,7 @@ export function EmpathyBotPage() {
       setMessages([
         ...next,
         {
-          id: crypto.randomUUID(),
+          id: createBubbleId(),
           role: "assistant",
           content: res.text || "Let's pause and try again when you're ready.",
           modeUsed: res.modeUsed,
@@ -197,9 +204,12 @@ export function EmpathyBotPage() {
                   Active mode: <strong>{aiStatus.primaryProviderLabel}</strong>.
                 </span>
               ) : aiStatus.webllm.status === "UNAVAILABLE" ? (
-                <span>
-                  Local WebLLM isn&apos;t supported on this browser; active mode:{" "}
-                  <strong>{aiStatus.primaryProviderLabel}</strong>.
+                <span className="text-amber-950">
+                  <strong>WebLLM unavailable on this tab:</strong>{" "}
+                  {aiStatus.webllm.error ??
+                    aiStatus.webllm.hardware?.summary ??
+                    "WebGPU is not exposed by this browser."}{" "}
+                  Active mode: <strong>{aiStatus.primaryProviderLabel}</strong>.
                 </span>
               ) : aiStatus.webllm.downloadStatus === "Cached" ? (
                 <span>
@@ -214,6 +224,16 @@ export function EmpathyBotPage() {
                 </span>
               )}
             </div>
+            {aiStatus.webllm.status === "UNAVAILABLE" && (
+              <button
+                type="button"
+                onClick={() => void kindAIController.refreshWebLLMHardware(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-950 hover:bg-amber-50 whitespace-nowrap shrink-0"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Recheck WebGPU
+              </button>
+            )}
             {aiStatus.webllm.status !== "LOADING" && aiStatus.webllm.status !== "UNAVAILABLE" && (
               <div className="flex flex-wrap items-center gap-2 shrink-0">
                 {aiStatus.webllm.status === "ERROR" &&

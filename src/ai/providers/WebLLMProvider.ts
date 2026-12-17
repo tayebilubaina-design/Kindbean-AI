@@ -292,17 +292,18 @@ export class WebLLMProvider {
       if (hw.compatibilityLevel === "incompatible") {
         this.status = "UNAVAILABLE";
         this.lifecycleState = hw.webgpuSupported ? "Unavailable" : "Not installed";
-        this.detail = hw.webgpuSupported
+        this.detail = hw.headline || (hw.webgpuSupported
           ? "Device does not have a usable WebGPU graphics adapter."
-          : "WebGPU is not supported/installed on this browser.";
+          : "WebGPU is not supported/installed on this browser.");
         this.error = hw.errorReason ?? "Device does not support WebLLM.";
       } else if (this.status === "UNAVAILABLE") {
         this.status = "BASIC MODE";
         this.lifecycleState = "Not downloaded";
         this.error = null;
+        this.refreshIdleSummary();
       }
     }
-    if (includeCacheScan && hw.adapterAvailable) {
+    if (includeCacheScan && (hw.adapterAvailable || hw.cacheApiSupported)) {
       this.cachedModels = await checkCachedWebLLMModels(hw.shaderF16Supported);
       this.cacheScanned = true;
       this.adoptCachedModelIfAvailable();
@@ -315,7 +316,7 @@ export class WebLLMProvider {
   async refreshCacheStatus(): Promise<void> {
     const hw = this.hardware ?? (await runHardwareCompatibilityCheck());
     this.hardware = hw;
-    if (hw.adapterAvailable) {
+    if (hw.adapterAvailable || hw.cacheApiSupported) {
       this.cachedModels = await checkCachedWebLLMModels(hw.shaderF16Supported);
       this.cacheScanned = true;
       this.adoptCachedModelIfAvailable();
@@ -369,7 +370,14 @@ export class WebLLMProvider {
       return await this.initPromise;
     }
     if (this.status === "UNAVAILABLE") {
-      return false;
+      // If navigator.gpu exists, allow a periodic recheck in case the GPU process recovered
+      const lastCheckedMs = this.hardware?.checkedAt ? Date.parse(this.hardware.checkedAt) : 0;
+      if (this.hardware?.webgpuSupported && Date.now() - lastCheckedMs >= 15_000) {
+        await this.checkHardwareAndCache(true);
+      }
+      if (!this.hardware?.adapterAvailable) {
+        return false;
+      }
     }
     // Avoid tight retry loops right after an error, but allow recovery after 10 seconds
     if (this.status === "ERROR" && Date.now() - this.lastFailedAt < 10_000) {

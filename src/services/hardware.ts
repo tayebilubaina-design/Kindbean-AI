@@ -61,9 +61,30 @@ export async function runHardwareCompatibilityCheck(): Promise<HardwareReport> {
     }
   }
 
+  const isSecureContext = typeof window !== "undefined" ? Boolean(window.isSecureContext) : true;
+  let isEmbeddedIframe = false;
+  if (typeof window !== "undefined") {
+    try {
+      isEmbeddedIframe = window.self !== window.top;
+    } catch {
+      isEmbeddedIframe = true;
+    }
+  }
+
   const webgpuSupported = Boolean(nav?.gpu);
 
   if (!webgpuSupported || !nav?.gpu) {
+    const browserLabel = `${browser.name}${browser.version ? ` ${browser.version}` : ""}`;
+    const iframeHint = isEmbeddedIframe
+      ? " You are viewing KindBean inside an embedded preview frame, which often hides WebGPU — open the app URL directly in a full Chrome or Edge tab."
+      : "";
+    const secureHint = !isSecureContext
+      ? " This page is not running over HTTPS (secure context), which browsers require for WebGPU."
+      : "";
+    const mobileHint = browser.isMobile
+      ? " On mobile, WebGPU requires up-to-date Chrome on Android (iOS Safari/Chrome currently do not expose WebGPU to web pages)."
+      : "";
+
     return {
       checkedAt: new Date().toISOString(),
       webgpuSupported: false,
@@ -72,7 +93,7 @@ export async function runHardwareCompatibilityCheck(): Promise<HardwareReport> {
       isFallbackAdapter: false,
       gpuVendor: "Unavailable",
       gpuArchitecture: "Unavailable",
-      gpuDescription: "navigator.gpu is not exposed by this browser",
+      gpuDescription: `navigator.gpu is not exposed by ${browserLabel}`,
       maxStorageBufferBindingSizeMB: null,
       maxBufferSizeMB: null,
       deviceMemoryGB,
@@ -85,22 +106,59 @@ export async function runHardwareCompatibilityCheck(): Promise<HardwareReport> {
       browserVersion: browser.version,
       isMobileDevice: browser.isMobile,
       compatibilityLevel: "incompatible",
-      headline: "WebGPU is not available in this browser",
-      summary:
-        "WebLLM requires WebGPU to run local neural models at interactive speeds on your graphics hardware. Your other KindBean tools remain fully usable in Basic Mode, Transformers.js (WASM CPU), or Gemini.",
+      headline: isEmbeddedIframe
+        ? "WebGPU is hidden inside this embedded preview"
+        : "WebGPU is not available in this browser",
+      summary: `WebLLM needs browser WebGPU (navigator.gpu) to run local AI models.${iframeHint}${secureHint}${mobileHint}`,
       recommendations: [
-        "Try Google Chrome 113+ or Microsoft Edge 113+ on a desktop or laptop.",
-        "Make sure hardware graphics acceleration is turned on in your browser settings.",
-        "If you cannot use WebGPU right now, switch to Transformers.js (WASM) or Basic Mode in the AI Engine Setup panel.",
+        ...(isEmbeddedIframe
+          ? [
+              "Open the KindBean app link directly in a standalone Chrome 113+ or Edge 113+ tab (outside the preview frame).",
+            ]
+          : []),
+        ...(browser.isMobile
+          ? [
+              "Use the latest Google Chrome on Android with WebGPU enabled (note: iPhone/iPad browsers do not support WebGPU yet).",
+            ]
+          : [
+              "Use Google Chrome 113+ or Microsoft Edge 113+ with Hardware Acceleration turned on.",
+            ]),
+        "Note that WebLLM downloads are stored per website URL — switching between preview and live URLs requires downloading on that URL.",
       ],
-      errorReason:
-        "navigator.gpu is undefined. This browser or device profile does not expose WebGPU.",
+      errorReason: isEmbeddedIframe
+        ? `navigator.gpu is unavailable in this embedded preview frame (${browserLabel}). Open KindBean directly in a full Chrome/Edge tab.`
+        : !isSecureContext
+        ? "WebGPU requires HTTPS (secure context)."
+        : `navigator.gpu is undefined in ${browserLabel}. WebLLM requires a WebGPU-enabled browser (Chrome 113+ / Edge 113+).`,
     };
   }
 
   try {
-    const adapter = await nav.gpu.requestAdapter();
+    let adapter: GPUAdapter | null = null;
+    const adapterAttempts: Array<GPURequestAdapterOptions | undefined> = [
+      undefined,
+      { powerPreference: "low-power" },
+      { powerPreference: "high-performance" },
+    ];
+    for (const options of adapterAttempts) {
+      try {
+        adapter = options
+          ? await nav.gpu.requestAdapter(options)
+          : await nav.gpu.requestAdapter();
+        if (adapter) break;
+      } catch {
+        // Try next adapter preference option
+      }
+    }
+
     if (!adapter) {
+      const mobileRecoveryHint = browser.isMobile
+        ? " On Android Chrome, this often happens right after a GPU memory crash — fully close Chrome from Recent Apps, reopen it, tap Recheck WebGPU, and use SmolLM2 360M."
+        : "";
+      const iframeRecoveryHint = isEmbeddedIframe
+        ? " Because KindBean is running inside an embedded preview frame, try opening the app link directly in a full Chrome/Edge tab."
+        : "";
+
       return {
         checkedAt: new Date().toISOString(),
         webgpuSupported: true,
@@ -122,15 +180,27 @@ export async function runHardwareCompatibilityCheck(): Promise<HardwareReport> {
         browserVersion: browser.version,
         isMobileDevice: browser.isMobile,
         compatibilityLevel: "incompatible",
-        headline: "WebGPU API found, but no usable GPU adapter was granted",
-        summary:
-          "Your browser supports WebGPU, but your graphics driver, virtual machine, or power settings prevented creating a GPU adapter. Basic Mode and WASM CPU fallback stay active.",
+        headline: "WebGPU found, but your browser did not grant a GPU adapter",
+        summary: `Your browser exposes WebGPU, but requestAdapter() returned null.${mobileRecoveryHint}${iframeRecoveryHint}`,
         recommendations: [
-          "Enable Hardware Acceleration in browser settings and restart your browser.",
-          "Check if your laptop is in extreme battery-saver mode or running inside a headless sandbox.",
-          "Use Transformers.js (WASM) or Basic Mode without needing WebGPU.",
+          ...(isEmbeddedIframe
+            ? ["Open the app URL directly in a full Chrome or Edge tab instead of the embedded preview frame."]
+            : []),
+          ...(browser.isMobile
+            ? [
+                "Fully close Chrome from your phone's Recent Apps and reopen it to reset Android's WebGPU GPU process.",
+                "After reopening, tap Recheck Compatibility and select SmolLM2 360M (Low Memory) for reliable mobile chats.",
+              ]
+            : [
+                "Enable Hardware Acceleration in browser settings and restart your browser.",
+                "Disable extreme battery-saver mode and tap Recheck Compatibility.",
+              ]),
         ],
-        errorReason: "navigator.gpu.requestAdapter() returned null.",
+        errorReason: browser.isMobile
+          ? "Chrome did not return a WebGPU adapter (common right after a mobile GPU crash or inside a preview frame). Fully close & reopen Chrome, or open in a full tab, then tap Recheck WebGPU."
+          : isEmbeddedIframe
+          ? "requestAdapter() returned null inside the embedded preview frame. Open the app directly in a full Chrome/Edge tab and tap Recheck WebGPU."
+          : "navigator.gpu.requestAdapter() returned null. Enable Hardware Acceleration, restart your browser, and tap Recheck WebGPU.",
       };
     }
 

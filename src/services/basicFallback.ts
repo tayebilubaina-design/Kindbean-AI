@@ -146,73 +146,41 @@ export function runBasicChatFallback(
   const lower = cleaned.toLowerCase();
   const topicExtract = extractCleanTopic(cleaned).slice(0, 90);
   const previousUserTurns = recentHistory.filter((m) => m.role === "user").length;
-  const header = "[Built-in Non-AI Guidance — Smart Rules (No Neural AI Active)]";
+  const safeQuote =
+    cleaned.length > 85
+      ? `${cleaned.slice(0, 82).replace(/\s+\S*$/, "")}...`
+      : cleaned;
 
-  if (/^(hi|hello|hey|good\s+(morning|afternoon|evening)|how\s+are\s+you|what's\s+up|sup)[!?. ]*$/i.test(cleaned)) {
+  if (/^(hi|hello|hey|good\s+(morning|afternoon|evening)|how\s+are\s+you|what's\s+up|sup|yo)[!?. ]*$/i.test(cleaned)) {
     return [
-      header,
-      "Hello! I'm glad you checked in.",
-      "Right now KindBean is using deterministic Smart Rules (not a neural AI model), so I can share structured tips if you tell me what's on your mind—such as a group project disagreement, apologizing after a heated chat, presentation nerves, or setting a friendly boundary.",
-      "For open-ended conversational AI, make sure WebLLM or Gemini is initialized in AI Control Centre.",
+      "Hi! I'm glad you checked in with EmpathyBot.",
+      "What's on your mind today? You can share anything—a friendship bump, school stress, family tension, a tricky text you want to reply to, or just how your day is going.",
+      "(Running in Built-in Smart Rules mode right now since no local WebGPU or cloud model is active.)",
     ].join("\n\n");
   }
 
-  if (/\b(pick\s+sides|two\s+friends|caught\s+in\s+the\s+middle|between\s+friends|argument)\b/.test(lower)) {
+  if (/^(thanks|thank\s+you|thx|ok|okay|got\s+it|cool|nice|helpful)[!?. ]*$/i.test(cleaned)) {
     return [
-      header,
-      "Being asked to pick sides between two friends is tough because you care about both of them.",
-      "1. Stay neutral calmly: \"I care about both of you, so I don't want to take sides or talk behind anyone's back.\"",
-      "2. Listen without repeating rumors back and forth.",
-      "3. Encourage them to cool off or talk directly with each other when ready.",
+      "You're very welcome! I'm really glad that helped.",
+      "Take things one calm step at a time—and if you want to practice exact wording for what to say next, just drop it here anytime.",
     ].join("\n\n");
   }
 
-  if (/\b(apolog|sorry|mistake|snap(ped)?|mess(ed)? up|forgive|feel\s+bad)\b/.test(lower)) {
+  if (/\b(pick\s+sides|two\s+friends|caught\s+in\s+the\s+middle|between\s+friends|argument|fight\s+with\s+(my\s+)?friend)\b/.test(lower)) {
     return [
-      header,
-      `For the situation you mentioned${topicExtract ? ` ("${topicExtract}")` : ""}, a clear, respectful apology usually works best in three short steps:`,
-      "1. Own what happened directly without excuses (\"I snapped earlier and that wasn't fair\").",
-      "2. Acknowledge how it may have affected the other person.",
-      "3. Share what you'll do differently next time, and give them space to reply.",
+      "Being caught in the middle of a friendship conflict is exhausting because you care about everyone involved.",
+      "1. Stay calm and neutral: \"I care about both of you, so I don't want to take sides or talk behind anyone's back.\"",
+      "2. Listen kindly without passing rumors or angry screenshots back and forth.",
+      "3. Give everyone a little breathing room, and encourage them to talk directly when emotions cool down.",
     ].join("\n\n");
   }
 
-  if (/\b(bully|mean|teas|exclud|left\s+out|group\s+chat|rumor|laughing\s+at)\b/.test(lower)) {
+  if (/\b(apolog|sorry|mistake|snap(ped)?|mess(ed)? up|forgive|feel\s+bad|hurt\s+(my\s+)?friend)\b/.test(lower)) {
     return [
-      header,
-      `When unkindness or exclusion comes up${topicExtract ? ` around "${topicExtract}"` : ""}, pausing before reacting protects your peace:`,
-      "• Don't pile on or forward screenshots that embarrass someone.",
-      "• Save evidence privately if harassment keeps happening.",
-      "• Reach out privately to check on someone being teased, and loop in a parent, teacher, or counsellor if it persists.",
-    ].join("\n\n");
-  }
-
-  if (/\b(present|speech|nervous|anxious|scared|worried|stage|test|exam)\b/.test(lower)) {
-    return [
-      header,
-      `Feeling nervous before ${topicExtract || "a big moment"} is completely normal—your brain is just gearing up to care.`,
-      "• Slow your breathing (4 seconds in, 6 seconds out) right before you start.",
-      "• Focus only on your opening two sentences so momentum takes over.",
-      "• Picture one supportive listener in the room rather than worrying about everyone at once.",
-    ].join("\n\n");
-  }
-
-  if (/\b(team|group\s+project|partner|slides?|homework|assignment|teammate|not\s+helping)\b/.test(lower)) {
-    return [
-      header,
-      `Addressing ${topicExtract || "group work"} works much better with calm \"I\" statements than blame:`,
-      "• Try: \"Hey, I want to make sure we finish on time—I can take this section if you'd like to handle the next part.\"",
-      "• Agree on one small deadline for today instead of waiting until the last night.",
-      "• If a teammate still won't respond, check in politely with your teacher early.",
-    ].join("\n\n");
-  }
-
-  if (/\b(say\s+no|decline|boundary|pressure|uncomfortable|copy|cheat)\b/.test(lower)) {
-    return [
-      header,
-      `Setting a clear, friendly boundary about ${topicExtract || "what makes you uncomfortable"} doesn't require being rude:`,
-      "• Keep it short and steady: \"Thanks for asking, I'm not comfortable with that—how about we try another way?\"",
-      "• You don't need to over-apologize for protecting your time or honesty.",
+      `Wanting to make things right shows real care and maturity. For what happened${topicExtract ? ` (${topicExtract})` : ""}, a sincere apology works best in three clear parts:`,
+      "1. Own your part directly without excuses: \"I'm really sorry I snapped earlier—that wasn't fair to you.\"",
+      "2. Acknowledge how it felt on their side: \"I can see why that hurt or frustrated you.\"",
+      "3. Share what you'll do next time, and give them space to reply when they're ready.",
     ].join("\n\n");
   }
 
@@ -222,37 +190,99 @@ export function runBasicChatFallback(
     )
   ) {
     return [
-      header,
-      "It hurts deeply when it feels like friends are judging how you look. Real friendship is built on respect and care, not making someone feel small about their body or appearance.",
-      "1. Remember that unkind comments reflect someone else's insecurity or immaturity—not your worth as a person.",
+      "It hurts deeply when it feels like people are judging how you look. Real friendship is built on respect and care, not making someone feel small about their body or appearance.",
+      "1. Remember that unkind comments reflect someone else's insecurity or immaturity—never your worth as a person.",
       "2. If a friend says something hurtful, you can set a calm boundary: \"Jokes about how I look aren't okay with me—please stop.\"",
       "3. Spend time with people who make you feel safe and appreciated, and talk to a parent, trusted teacher, or school counsellor if these comments keep weighing on you.",
     ].join("\n\n");
   }
 
-  if (/\b(sad|upset|lonely|stress|overwhelm|cry|bad\s+day|mad\s+at)\b/.test(lower)) {
+  if (/\b(bully|mean|teas|exclud|left\s+out|group\s+chat|rumor|laughing\s+at|ignored?\s+(me|my)|ghost(ed|ing)|betray)\b/.test(lower)) {
     return [
-      header,
-      `I hear that things feel heavy right now${topicExtract ? ` with "${topicExtract}"` : ""}.`,
-      "• Give yourself a quick 5-minute break away from screens or heated chats.",
-      "• Put the feeling into one honest sentence before deciding who to message.",
-      "• If the stress lasts for several days, talking with a parent, trusted teacher, or school counsellor genuinely helps.",
+      `Being left out, ignored, or treated unkindly${topicExtract ? ` (${topicExtract})` : ""} stings—your feelings make complete sense.`,
+      "• Pause before sending an angry reply in a group chat so things don't escalate.",
+      "• If it's a close friend who went quiet, a gentle check-in works well: \"Hey, I felt a bit left out earlier—are we okay?\"",
+      "• If teasing or harassment keeps happening, save screenshots privately and loop in a parent, teacher, or school counsellor.",
     ].join("\n\n");
   }
 
-  const followUpNote =
+  if (/\b(parent|mom|mum|dad|mother|father|sister|brother|sibling|family|at\s+home)\b/.test(lower)) {
+    return [
+      `Family disagreements can feel extra heavy because you live together and care deeply about being understood.`,
+      "1. Wait until the tension cools slightly, then start with how you feel rather than blame: \"I want us to get along, and I felt overwhelmed earlier when...\"",
+      "2. Pick one specific thing you'd like to agree on instead of bringing up every past argument at once.",
+      "3. Listen to their side for a minute too—often people soften once they feel heard.",
+    ].join("\n\n");
+  }
+
+  if (/\b(present|speech|nervous|anxious|scared|worried|stage|test|exam|grade|fail(ed|ing)?|marks|score|study)\b/.test(lower)) {
+    return [
+      `Feeling stressed or nervous about ${topicExtract || "school or a big moment"} is completely human—it means you care about doing well.`,
+      "• Reset your nervous system first: breathe in for 4 seconds, out for 6 seconds, three times.",
+      "• Shrink the mountain into one tiny 10-minute step (just the opening two sentences, or reviewing one section).",
+      "• One tough test or shaky moment never defines your intelligence or your future—ask a teacher or friend for one tip if you feel stuck.",
+    ].join("\n\n");
+  }
+
+  if (/\b(team|group\s+project|partner|slides?|homework|assignment|teammate|not\s+helping|teacher|classmate)\b/.test(lower)) {
+    return [
+      `Handling ${topicExtract || "school teamwork"} goes much more smoothly with calm, concrete \"I\" statements instead of blame:`,
+      "• Try: \"Hey, I want to make sure we finish on time—I can take this section if you'd like to handle the next part by tonight.\"",
+      "• Break the work into clear, small pieces so everyone knows exactly what's theirs.",
+      "• If a teammate still doesn't follow through, check in privately and politely with your teacher early rather than carrying it all silently.",
+    ].join("\n\n");
+  }
+
+  if (/\b(say\s+no|decline|boundary|pressure|uncomfortable|copy|cheat)\b/.test(lower)) {
+    return [
+      `Setting a clear, friendly boundary${topicExtract ? ` around ${topicExtract}` : ""} doesn't make you rude—it shows self-respect:`,
+      "• Keep it short and calm: \"Thanks for asking, I'm not comfortable with that—how about we try another way?\"",
+      "• You don't need to invent a long excuse or over-apologize for protecting your time, comfort, or honesty.",
+    ].join("\n\n");
+  }
+
+  if (/\b(cheer\s+up|help\s+(my\s+)?friend|friend\s+is\s+(sad|upset|crying|stressed)|comfort)\b/.test(lower)) {
+    return [
+      "It's really kind of you to want to show up for your friend right now.",
+      "• You don't need perfect advice—presence matters most: \"I'm really sorry you're going through this. I'm right here if you want to talk or just sit together.\"",
+      "• Ask what would help most today: venting, a distraction (like a game or walk), or help talking to a trusted adult.",
+    ].join("\n\n");
+  }
+
+  if (/\b(angry|mad|furious|annoyed|frustrated|jealous|envious|unfair|hate)\b/.test(lower)) {
+    return [
+      `It's completely understandable to feel frustrated or upset about "${safeQuote}". Strong feelings are a signal that something matters to you.`,
+      "1. Take 60 seconds before texting or reacting so your calm self stays in charge.",
+      "2. Name what you actually need (fairness, an apology, space, or being listened to).",
+      "3. Once you're steadier, share one calm sentence starting with \"I felt...\" rather than attacking the other person.",
+    ].join("\n\n");
+  }
+
+  if (/\b(sad|upset|lonely|alone|stress|overwhelm|cry|crying|bad\s+day|tired|exhausted|burn\s*out|depressed|hopeless)\b/.test(lower)) {
+    return [
+      "I'm really sorry things feel so heavy right now. You don't have to pretend everything is fine when you're hurting.",
+      "• Give yourself permission to take a gentle 10-minute pause away from screens, noise, or pressure.",
+      "• Do one tiny kind thing for yourself right now—drink water, stretch, step outside, or write down one honest sentence about what's weighing on you.",
+      "• You don't have to carry this alone: reaching out to a parent, trusted teacher, close friend, or school counsellor can make a real difference.",
+    ].join("\n\n");
+  }
+
+  if (/\b(happy|excited|proud|good\s+news|won|achieved|grateful|thankful)\b/.test(lower)) {
+    return [
+      `That sounds wonderful—thank you for sharing "${safeQuote}"!`,
+      "Take a moment to really enjoy what went well, and consider sharing that warmth with someone who supported you along the way.",
+    ].join("\n\n");
+  }
+
+  const followUpPrompt =
     previousUserTurns > 1
-      ? ` (Turn ${previousUserTurns} in this chat — Smart Rules works best with short specific scenarios since no neural AI is currently active.)`
-      : "";
-  const safeQuote =
-    cleaned.length > 75
-      ? `${cleaned.slice(0, 72).replace(/\s+\S*$/, "")}...`
-      : cleaned;
+      ? "If you'd like, tell me what you're hoping happens next or what you're thinking of saying, and we can shape a calm, kind response together."
+      : "If you'd like more specific wording, tell me who is involved and what you want to say—we can work through a calm, respectful next step together.";
 
   return [
-    header,
-    `Smart Rules cannot generate open-ended conversational AI for "${safeQuote}", because no neural AI model is active right now.${followUpNote}`,
-    "You can try sharing a specific school, friendship, apology, or boundary situation for structured tips—or open AI Control Centre to verify why WebLLM or Gemini isn't active.",
+    `Thank you for sharing that ("${safeQuote}").`,
+    "When a situation feels tricky, a steady three-step check helps: (1) pause and name what you're feeling, (2) decide what fair, respectful outcome you want, and (3) use one calm \"I\" statement instead of reacting in the heat of the moment.",
+    followUpPrompt,
   ].join("\n\n");
 }
 
