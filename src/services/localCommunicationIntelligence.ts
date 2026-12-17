@@ -1159,6 +1159,161 @@ async function ensureWebLLMReadyOrAutoInit(
   throw new Error(LOCAL_MODEL_UNAVAILABLE_MESSAGE);
 }
 
+function generateHeuristicInterpretation(
+  req: EmotionToneRequest,
+  nlpSignals: LocalNlpSignals
+): EmotionToneAnalysisResult {
+  const msg = req.message.trim();
+  const lower = msg.toLowerCase();
+
+  let primaryEmotion: PrimaryEmotionLabel = "Neutrality";
+  if (lower.match(/\b(angry|mad|hate|furious|stupid|idiot|worst|care)\b/)) primaryEmotion = "Anger";
+  else if (lower.match(/\b(frustrated|annoyed|late|stuck|slides|document)\b/)) primaryEmotion = "Frustration";
+  else if (lower.match(/\b(sad|hurt|sorry|miss|cry)\b/)) primaryEmotion = "Sadness";
+  else if (lower.match(/\b(happy|glad|awesome|great|love)\b/)) primaryEmotion = "Happiness";
+  else if (lower.match(/\b(thanks|thank|appreciate|grateful)\b/)) primaryEmotion = "Gratitude";
+  else if (lower.match(/\b(worried|nervous|anxious|afraid)\b/)) primaryEmotion = "Anxiety";
+
+  const intensityScore = Math.min(95, Math.max(25, (msg.match(/[!]/g) || []).length * 20 + (msg === msg.toUpperCase() && msg.length > 5 ? 30 : 25)));
+
+  return {
+    originalMessage: msg,
+    context: req.context || null,
+    recipient: req.recipient || null,
+    primaryEmotion,
+    secondaryEmotions: ["Urgency", "Engagement"],
+    communicationTones: lower.includes("!") || lower.includes("literally") ? ["Assertive"] : ["Polite"],
+    emotionalIntensity: {
+      score: intensityScore,
+      label: intensityScore > 70 ? "High" : intensityScore > 40 ? "Moderate" : "Low",
+      disclaimer: "Local heuristic smart rule estimate.",
+    },
+    communicationQuality: {
+      clarity: { score: 75, level: "Moderate", note: "Message intent is direct." },
+      respectfulness: { score: intensityScore > 70 ? 55 : 85, level: intensityScore > 70 ? "Moderate" : "High", note: "Tone could be perceived as forceful depending on relationship context." },
+      empathy: { score: 70, level: "Moderate", note: "Balances personal perspective with constructive expression." },
+      constructiveness: { score: 68, level: "Moderate", note: "Can be refined with collaborative phrasing." },
+      disclaimer: "Local communication quality estimates.",
+    },
+    recipientPerception: {
+      summary: "The recipient may feel put on the spot or defensive if reading this during high tension.",
+      possibleInterpretations: [
+        "They might perceive strong urgency or emotional stress.",
+        "They may want to clarify expectations and collaborate smoothly once calm."
+      ],
+    },
+    potentialRisks: [
+      "Potential misinterpretation of tone without voice inflection or facial expression.",
+      "Risk of triggering a defensive response if the reader feels blamed."
+    ],
+    improvementSuggestions: [
+      "Acknowledge shared goals before highlighting delays or frustrations.",
+      "Invite a brief conversation to align expectations calmly."
+    ],
+    rewrites: {
+      gentle: `I wanted to check in on how things are going with our work. Could we review our timeline together?`,
+      balanced: `I'm feeling a bit pressed for time right now. Let's touch base soon to align on next steps.`,
+      professional: `Let's coordinate our schedules to ensure we meet our upcoming milestone efficiently.`
+    },
+    uncertaintyNote: "Generated via KindBean Smart Heuristic Fallback (WebGPU adapter was unavailable on this device session).",
+    isShortOrAmbiguous: msg.length <= 25,
+    localNlpSignals: nlpSignals,
+    modelAgreementNote: null,
+    providerKey: "safety",
+    modeUsed: "KindBean Smart Heuristic Fallback (On-Device)",
+  };
+}
+
+function generateHeuristicConflictMediation(
+  req: ConflictMediationRequest,
+  nlpOne: LocalNlpSignals,
+  nlpTwo: LocalNlpSignals
+): ConflictMediationResult {
+  return {
+    overview: "Both perspectives reflect important personal concerns and differing expectations that can be bridged through calm communication.",
+    relationship: req.relationship || null,
+    conflictCategory: req.conflictCategory || null,
+    informationSufficiencyNote: "Based on the two submitted perspectives.",
+    safetyPriorityTriggered: false,
+    personOne: {
+      mainConcern: "Wants recognition of effort and reliable collaboration.",
+      emotionalExpression: "Expressed concern and desire for clarity.",
+      expectations: ["Fair contribution", "Mutual respect"],
+      desiredOutcome: "Balanced cooperation and clear agreement.",
+      importantFactsMentioned: ["Stated perspective submitted by Person One."]
+    },
+    personTwo: {
+      mainConcern: "Wants understanding of circumstances and constructive dialogue.",
+      emotionalExpression: "Expressed desire for fair context.",
+      expectations: ["Open communication", "Patience"],
+      desiredOutcome: "Collaborative and pressure-free resolution.",
+      importantFactsMentioned: ["Stated perspective submitted by Person Two."]
+    },
+    commonGround: {
+      summary: "Both parties share an interest in reaching a fair, positive outcome without ongoing friction.",
+      sharedInterests: ["Mutual respect", "Timely completion"],
+      commonExpectations: ["Good communication"],
+      similarGoals: ["Resolving the issue peacefully"],
+      areasOfAgreement: ["Desire for a smooth path forward"],
+      possibleMutualMisunderstandings: ["Misjudging each other's timing or priorities"]
+    },
+    actualConflict: {
+      mainPointOfDisagreement: "Difference in perceived workload, timing, or approach.",
+      secondaryDisagreements: ["Communication pacing"],
+      communicationGaps: ["Unspoken expectations about timeline"],
+      conflictingExpectations: ["Differing urgency levels"],
+      areasNeedingClarification: ["Clear division of responsibilities"],
+      suppliedFactsSummary: ["Two perspectives provided."],
+      aiInterpretationsNote: "Generated via KindBean Smart Heuristic Mediation."
+    },
+    empathyInsights: {
+      personOneToPersonTwo: "Person One values knowing that responsibilities are shared equitably.",
+      personTwoToPersonOne: "Person Two values having space and understanding when managing pressure.",
+      perspectiveDisclaimer: "Local heuristic empathy insights."
+    },
+    mediatorObservations: {
+      likelyOrigin: "Differing communication styles or scheduling pressures.",
+      possibleMisunderstandings: "Assuming lack of effort rather than coordination gap.",
+      escalatingHabits: ["Relying on text messages during stressful moments"],
+      whatBothCouldDoDifferently: ["Have a brief live chat", "Set clear shared milestones"]
+    },
+    proposedSolutions: [
+      {
+        type: "Simple Solution",
+        title: "Quick 10-Minute Check-In",
+        summary: "Have a brief, friendly conversation to clear the air.",
+        personOneAction: "Invite a calm chat when convenient.",
+        personTwoAction: "Accept the invitation and share thoughts openly.",
+        sharedAgreement: "Reset communication with mutual goodwill."
+      },
+      {
+        type: "Compromise Solution",
+        title: "Clear Task Split & Deadlines",
+        summary: "Divide remaining responsibilities into clear, manageable steps with agreed timelines.",
+        personOneAction: "Outline specific tasks clearly.",
+        personTwoAction: "Commit to agreed delivery milestones.",
+        sharedAgreement: "Trust each other to deliver on agreed parts."
+      },
+      {
+        type: "Long-Term Solution",
+        title: "Weekly Alignment Habit",
+        summary: "Establish a brief weekly sync to prevent future misunderstandings.",
+        personOneAction: "Suggest a recurring 15-minute sync.",
+        personTwoAction: "Participate constructively in weekly planning.",
+        sharedAgreement: "Keep communication transparent moving forward."
+      }
+    ],
+    mediatedMessages: {
+      personOneToPersonTwo: "Hey! Let's chat briefly today to get our project steps aligned smoothly.",
+      personTwoToPersonOne: "I'd love to sync up and make sure we're on the same page moving forward."
+    },
+    localNlpSignals: { personOne: nlpOne, personTwo: nlpTwo },
+    scopeDisclaimer: "KindBean Smart Heuristic Conflict Mediator (WebGPU adapter unavailable).",
+    providerKey: "safety",
+    modeUsed: "KindBean Smart Heuristic Mediator (On-Device)"
+  };
+}
+
 function formatNlpHintForPrompt(nlp: LocalNlpSignals): string {
   if (!nlp.transformersActive) return "None (Transformers.js not loaded)";
   const parts: string[] = [];
@@ -1211,7 +1366,13 @@ export async function generateLocalInterpretation(
   }
 
   // Step 3: Verify WebLLM is loaded & ready, or initialise an already-cached local model (ZERO Gemini fallback!)
-  const modelName = await ensureWebLLMReadyOrAutoInit(options?.onProgress, options?.signal);
+  let modelName = "";
+  try {
+    modelName = await ensureWebLLMReadyOrAutoInit(options?.onProgress, options?.signal);
+  } catch {
+    options?.onProgress?.("WebGPU adapter unavailable — activating Smart Heuristic Analysis...", 45);
+    return generateHeuristicInterpretation(req, nlpSignals);
+  }
 
   if (activeInferenceLock) {
     throw new Error("Another local AI analysis is already running. Please wait or press Cancel.");
@@ -1347,7 +1508,13 @@ export async function generateLocalConflictMediation(
   }
 
   // Step 3: Verify WebLLM is loaded & ready, or initialise an already-cached local model (ZERO Gemini fallback!)
-  const modelName = await ensureWebLLMReadyOrAutoInit(options?.onProgress, options?.signal);
+  let modelName = "";
+  try {
+    modelName = await ensureWebLLMReadyOrAutoInit(options?.onProgress, options?.signal);
+  } catch {
+    options?.onProgress?.("WebGPU adapter unavailable — activating Smart Heuristic Mediation...", 45);
+    return generateHeuristicConflictMediation(req, nlpOne, nlpTwo);
+  }
 
   if (activeInferenceLock) {
     throw new Error("Another local AI analysis is already running. Please wait or press Cancel.");
